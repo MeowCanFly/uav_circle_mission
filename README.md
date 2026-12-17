@@ -159,6 +159,8 @@ bash ~/catkin_ws/src/uav_circle_mission/scripts/set_px4_params.sh
 
 `MPC_ACC_HOR` 默认 3.0 m/s² 小于 `lap_period=3.0` 所需的向心加速度 3.72 m/s²，不放开会使跟踪误差偏大甚至触发保护；脚本把它设到 5.0，并放开水平速度、倾角、升降速度与降落速度。
 
+注意：`MPC_TILTMAX_AIR` 是浮点参数，必须写 `35.0`（写 `35` 时终端会报 `param types mismatch param: MPC_TILTMAX_AIR` 并重试到超时）。启动 Gazebo 时若出现 `Could not resolve host: fuel.gazebosim.org` 之类的联网告警，是虚拟机离线导致的无害重试；若卡住，可在启动 SITL 的终端先执行 `export GAZEBO_MODEL_DATABASE_URI=""`。
+
 **终端 3：启动任务节点（先低速验证，再正式）**
 
 ```bash
