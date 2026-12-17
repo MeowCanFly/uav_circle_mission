@@ -26,6 +26,11 @@ for _ in $(seq 1 20); do
   sleep 1
 done
 
+# 先让 MAVROS 拉取飞控全部参数到缓存（否则 mavparam get 会报 Unknown parameter to get）
+echo "[params] 拉取飞控参数列表到 MAVROS 缓存..."
+timeout 20 rosservice call /mavros/param/pull "{force_pull: true}" >/dev/null 2>&1 || true
+sleep 1
+
 # 注意：PX4 参数分整型/浮点。浮点参数必须带小数点（如 35.0），
 # 写成 35 会报 "param types mismatch ..." 并重试到 timeout。
 PARAMS="
