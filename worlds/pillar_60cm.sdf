@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<!--
+  单独的 60 cm x 60 cm x 1.8 m 方柱模型（与 circle_pillar.world 中的 pillar_60cm 相同）。
+  用途：如果仿真里的世界没带方柱，可以不重启 SITL，直接把它动态生成进当前世界：
+    rosrun gazebo_ros spawn_model -sdf -file $(rospack find uav_circle_mission)/worlds/pillar_60cm.sdf \
+      -model pillar_60cm -x -1.2 -y 0 -z 0.9
+-->
+<sdf version="1.5">
+  <model name="pillar_60cm">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+    <link name="link">
+      <collision name="collision">
+        <geometry>
+          <box>
+            <size>0.6 0.6 1.8</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <box>
+            <size>0.6 0.6 1.8</size>
+          </box>
+        </geometry>
+        <material>
+          <script>
+            <name>Gazebo/Grey</name>
+          </script>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

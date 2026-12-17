@@ -149,6 +149,21 @@ roslaunch px4 mavros_posix_sitl.launch vehicle:=iris \
 - 不加 `world:=...` 就用 PX4 默认空世界，控制逻辑完全一样（程序由起飞点按 `dir_deg` 自行推算柱心）。
 - 本世界方柱中心在 `(-1.2, 0)`、iris 出生在 `(0, 0)`，所以**仿真固定 `dir_deg:=0`**；`dir_deg` 只对真实场地标定有意义。
 
+**看不到方柱时先确认世界有没有真正加载**
+
+```bash
+rosservice call /gazebo/get_world_properties | grep -A8 model_names
+```
+
+- 输出里有 `pillar_60cm`：世界已加载，只是视图问题（灰色柱在 iris 左侧 1.2 m；左侧 World 面板点开 Models，双击 `pillar_60cm` 聚焦，或鼠标滚轮拉远）。
+- 没有 `pillar_60cm`：启动时没带 `world:=` 参数、旧 Gazebo 进程没关干净，或 `world` 路径写错（要用绝对路径）。先彻底关掉旧仿真（`pkill -f gzserver; pkill -f gzclient`），再按上面的终端 1 命令重启并带上 `world:=`。
+- 不想重启 SITL 的临时办法：往当前世界动态生成方柱：
+
+```bash
+rosrun gazebo_ros spawn_model -sdf -file $(rospack find uav_circle_mission)/worlds/pillar_60cm.sdf \
+  -model pillar_60cm -x -1.2 -y 0 -z 0.9
+```
+
 **终端 2：等 MAVROS 连接后设置 PX4 参数**
 
 ```bash
