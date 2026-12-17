@@ -105,8 +105,8 @@ int main(int argc, char** argv) {
     ROS_FATAL("[circle] lap_period must be > 0");
     return 1;
   }
-  if (R < 0.55) {
-    ROS_WARN("[circle] circle_radius=%.2f m 偏小：方柱角点距柱心约 0.42 m，注意桨叶安全距离", R);
+  if (R < 1.0) {
+    ROS_WARN("[circle] circle_radius=%.2f m 偏小：柱角距柱心 0.424 m + 机体碰撞半宽，R<1.0 m 很可能擦柱，建议 >= 1.10 m", R);
   }
 
   auto sub_pose = nh.subscribe("/mavros/local_position/pose", 10, poseCb);
