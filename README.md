@@ -34,7 +34,10 @@ uav_circle_mission/
 ├── config/
 │   └── circle_mission.yaml       # 全部参数的默认值与注释
 ├── scripts/
-│   └── calibrate_yaw.py          # 现场标定 dir_deg
+│   ├── calibrate_yaw.py          # 现场标定 dir_deg
+│   └── set_px4_params.sh         # 通过 MAVROS 设置 PX4 参数（仿真/实机）
+├── worlds/
+│   └── circle_pillar.world       # Gazebo Classic 世界：ground + 60 cm 方柱（中心 -1.2, 0）
 ├── LICENSE
 └── README.md
 ```
@@ -116,6 +119,69 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_peri
 
 计时口径：`liftoff → touchdown`，与比赛计分一致；绕圈只是其中 10×`lap_time`。
 
+### 方式 C：先在虚拟机仿真（PX4 SITL + Gazebo Classic + MAVROS）
+
+推荐环境：**Ubuntu 20.04 + ROS Noetic + PX4-Autopilot v1.15.2（或 v1.14.4）Gazebo Classic**。
+PX4 v1.16 只支持 Ubuntu 22.04+ 且默认仿真器已换成 Gazebo Harmonic；本节点只用 `/mavros/setpoint_raw/local` 与 `/mavros/state` 等接口，在 v1.14～v1.16 上行为一致。已有能跑的 SITL 环境可直接用，无需重装。
+
+**准备（以前编译过 SITL 可跳过）**
+
+```bash
+cd ~/PX4-Autopilot
+git checkout v1.15.2          # 已有其他可用版本可不动
+git submodule update --init --recursive
+DONT_RUN=1 make px4_sitl gazebo-classic    # 很旧的 PX4（< v1.14）用：make px4_sitl gazebo
+```
+
+**终端 1：启动 Gazebo + PX4 SITL + MAVROS（带方柱世界）**
+
+```bash
+source /opt/ros/noetic/setup.bash
+source ~/catkin_ws/devel/setup.bash         # 需已包含 uav_circle_mission 包
+cd ~/PX4-Autopilot
+source Tools/simulation/gazebo-classic/setup_gazebo.bash $(pwd) $(pwd)/build/px4_sitl_default
+export ROS_PACKAGE_PATH=$ROS_PACKAGE_PATH:$(pwd):$(pwd)/Tools/simulation/gazebo-classic/sitl_gazebo-classic
+roslaunch px4 mavros_posix_sitl.launch vehicle:=iris \
+    world:=$(rospack find uav_circle_mission)/worlds/circle_pillar.world
+```
+
+- 若 PX4 目录里没有 `Tools/simulation/gazebo-classic/`（较旧版本）：改用 `source Tools/setup_gazebo.bash $(pwd) $(pwd)/build/px4_sitl_default`，并把 `ROS_PACKAGE_PATH` 中的 `Tools/simulation/gazebo-classic/sitl_gazebo-classic` 换成 `Tools/sitl_gazebo`。
+- 不加 `world:=...` 就用 PX4 默认空世界，控制逻辑完全一样（程序由起飞点按 `dir_deg` 自行推算柱心）。
+- 本世界方柱中心在 `(-1.2, 0)`、iris 出生在 `(0, 0)`，所以**仿真固定 `dir_deg:=0`**；`dir_deg` 只对真实场地标定有意义。
+
+**终端 2：等 MAVROS 连接后设置 PX4 参数**
+
+```bash
+source /opt/ros/noetic/setup.bash
+rostopic echo -n1 /mavros/state        # 等 connected: True 再继续
+bash ~/catkin_ws/src/uav_circle_mission/scripts/set_px4_params.sh
+```
+
+`MPC_ACC_HOR` 默认 3.0 m/s² 小于 `lap_period=3.0` 所需的向心加速度 3.72 m/s²，不放开会使跟踪误差偏大甚至触发保护；脚本把它设到 5.0，并放开水平速度、倾角、升降速度与降落速度。
+
+**终端 3：启动任务节点（先低速验证，再正式）**
+
+```bash
+source /opt/ros/noetic/setup.bash
+# 第 1 步：6 s/圈、2 圈，验证起飞、绕圈、降落与计时
+roslaunch uav_circle_mission circle_mission.launch \
+    dir_deg:=0.0 lap_period:=6.0 laps:=2 csv_path:=/tmp/circle_sim_1.csv
+
+# 第 2 步（第 1 步通过后）：正式参数 3.0 s/圈、10 圈
+roslaunch uav_circle_mission circle_mission.launch \
+    dir_deg:=0.0 lap_period:=3.0 laps:=10 csv_path:=/tmp/circle_sim_2.csv
+```
+
+> 仿真里**不要**用 `circle_mission_full.launch`：它会另起一个 `mavros px4.launch`（默认开串口设备），与终端 1 里 `mavros_posix_sitl.launch` 自带的 MAVROS 重复。仿真只用 `circle_mission.launch`。
+
+**看什么、算通过**
+
+- 日志依次出现：`arming requested` → `OFFBOARD requested` → `OFFBOARD + armed, takeoff to ...` → `liftoff detected` → `circle start`。刚启动 SITL 的几秒内解锁可能被拒，节点会每秒重试，属正常。
+- 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period:=3.0` 时 `lap_time` 应在 2.9～3.2 s，`err` 稳定在 0.15 m 以内。
+- 结束：`10 full laps completed -> AUTO.LAND` → `touchdown. TOTAL mission time ...`，10 圈总时长约 34～38 s。
+- 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
+- 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
+
 ## 6. 参数表
 
 `config/circle_mission.yaml` 里都有注释；常用参数：
@@ -154,7 +220,7 @@ T_min = 2π · sqrt(R / a_max)
 
 ## 8. PX4 参数建议（提速前核对）
 
-先用 QGC 或 `rosrun mavros mavparam get/set <名> <值>` 核对（不同固件版本参数名略有差异）：
+先用 QGC 或 `rosrun mavros mavparam get/set <名> <值>` 核对（不同固件版本参数名略有差异）；也可直接运行 `bash scripts/set_px4_params.sh` 一次设置下表建议值（仿真与实机均可用，需 MAVROS 已连接）：
 
 | 参数 | 建议 | 作用 |
 |---|---|---|

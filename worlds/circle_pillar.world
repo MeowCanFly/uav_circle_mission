@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!--
+  Gazebo Classic 仿真世界：60 cm × 60 cm 方柱 + 地面 + 太阳
+  方柱中心位于 (-1.2, 0)，配合 dir_deg=0：
+    iris 起飞点（原点 0,0）在柱心正东 1.2 m，与实机场地摆放一致。
+  方柱高 1.8 m，绕飞高度 0.8 m，半径 0.85 m，角点净空约 0.43 m。
+-->
+<sdf version="1.5">
+  <world name="circle_pillar">
+    <include>
+      <uri>model://sun</uri>
+    </include>
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <model name="pillar_60cm">
+      <static>true</static>
+      <pose>-1.2 0 0.9 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.6 0.6 1.8</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.6 0.6 1.8</size>
+            </box>
+          </geometry>
+          <material>
+            <script>
+              <name>Gazebo/Grey</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>
