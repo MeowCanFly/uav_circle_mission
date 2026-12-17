@@ -6,6 +6,8 @@ ROS 1 + MAVROS + PX4 Offboard 的**绕方柱十圈**任务节点（适配 UAV-33
 
 > 默认 `lap_period = 3.0` s/圈，远低于要求的上限 **6 s/圈**；可根据实测跟踪情况在 2.6～5.0 s 间调整。
 
+> 团队协作（邀请成员、分支与 PR 流程、改动约定）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ---
 
 ## 1. 特点
