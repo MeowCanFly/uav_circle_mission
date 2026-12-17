@@ -7,7 +7,7 @@
 ```bash
 # 1) 把仓库放在 catkin 工作区的 src 下（第一次）
 cd ~/catkin_ws/src
-git clone https://github.com/HZ7-cat/uav_circle_mission.git
+git clone https://github.com/MeowCanFly/uav_circle_mission.git
 
 # 2) 编译并 source
 cd ~/catkin_ws

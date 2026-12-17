@@ -50,7 +50,7 @@ uav_circle_mission/
 
 ```bash
 cd ~/catkin_ws/src
-git clone https://github.com/HZ7-cat/uav_circle_mission.git
+git clone https://github.com/MeowCanFly/uav_circle_mission.git
 cd ~/catkin_ws
 catkin_make
 source devel/setup.bash
