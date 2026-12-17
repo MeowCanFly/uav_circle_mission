@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
   bool csv_open = false;
   double last_csv_t = -1.0;
 
-  const ros::Rate rate(rate_hz);
+  ros::Rate rate(rate_hz);
   ros::Time last_loop = ros::Time::now();
 
   while (ros::ok()) {
