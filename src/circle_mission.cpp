@@ -175,8 +175,8 @@ int main(int argc, char** argv) {
     switch (phase) {
       case INIT: {
         if (!g_fcu.connected || !pose_ok) {
-          // 未连接/无定位时只发当前位置（不使能，无影响）
-          publish(g_pos.x, g_pos.y, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+          // 定位未就绪前不发布设定值：g_pos 默认是 (0,0,0)，若节点重连到仍处于
+          // Offboard 的飞机，会把飞机往原点拉。这里只等待，不发送。
           ROS_INFO_THROTTLE(1.0, "[circle] waiting: fcu_connected=%d pose_ok=%d",
                             (int)g_fcu.connected, (int)pose_ok);
           break;
