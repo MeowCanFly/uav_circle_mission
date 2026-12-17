@@ -66,6 +66,7 @@ int main(int argc, char** argv) {
   double R = 1.30;              // 绕飞圆半径（柱心到飞机中心的水平距离），留出机身/桨叶与内切余量
   double H = 0.80;              // 绕飞高度
   double T = 3.0;               // 每圈参考时长（秒），要求 < 6 s，默认 3.0 留足余量
+  double start_ramp_s = 1.2;    // 绕圈起步平滑时间（s）：角速度从 0 平滑升到 ω，消除起步阶跃
   int laps = 10;                // 圈数
   double dir_deg = 0.0;         // 起飞点相对柱心的方位角（度），用 calibrate_yaw.py 标定
   double takeoff_dist = 1.2;    // 起飞点距柱心水平距离
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
   pnh.param("circle_radius", R, R);
   pnh.param("circle_height", H, H);
   pnh.param("lap_period", T, T);
+  pnh.param("start_ramp_s", start_ramp_s, start_ramp_s);
   pnh.param("laps", laps, laps);
   pnh.param("dir_deg", dir_deg, dir_deg);
   pnh.param("takeoff_dist", takeoff_dist, takeoff_dist);
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
     ROS_FATAL("[circle] lap_period must be > 0");
     return 1;
   }
+  if (start_ramp_s < 0.0) start_ramp_s = 0.0;
   if (R < 1.0) {
     ROS_WARN("[circle] circle_radius=%.2f m 偏小：柱角距柱心 0.424 m + 机体碰撞半宽，R<1.0 m 很可能擦柱，建议 >= 1.10 m", R);
   }
@@ -144,13 +147,6 @@ int main(int argc, char** argv) {
   double x0 = 0, y0 = 0;        // 圆周起点（最靠近起飞点的圆周点）
   double abx = 0, aby = 0, abz = 0;  // 保护时保持的位置
 
-  auto goAbort = [&]() {
-    abx = g_pos.x;
-    aby = g_pos.y;
-    abz = std::max(0.05, (double)g_pos.z);
-    phase = ABORT;
-  };
-
   ros::Time t_stream_start, t0, t_liftoff, t_touchdown;
   int last_req_sec = -1, last_land_req_sec = -1;
   double prev_ang = 0.0, accum_ang = 0.0;
@@ -161,6 +157,15 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   bool csv_open = false;
   double last_csv_t = -1.0;
+
+  auto goAbort = [&]() {
+    // 保护触发时先把已采集的数据落盘，否则缓冲区里的 CSV 记录会丢失
+    if (csv_open) { csv.flush(); csv.close(); csv_open = false; }
+    abx = g_pos.x;
+    aby = g_pos.y;
+    abz = std::max(0.05, (double)g_pos.z);
+    phase = ABORT;
+  };
 
   ros::Rate rate(rate_hz);
   ros::Time last_loop = ros::Time::now();
@@ -190,8 +195,8 @@ int main(int argc, char** argv) {
         y0 = cy + R * std::sin(dir);
         ROS_INFO("[circle] home=(%.2f, %.2f) pillar_center=(%.2f, %.2f) circle_start=(%.2f, %.2f)",
                  hx, hy, cx, cy, x0, y0);
-        ROS_INFO("[circle] R=%.2f m  H=%.2f m  T=%.2f s/lap (%s)  laps=%d  v=%.2f m/s  a_n=%.2f m/s^2",
-                 R, H, T, clockwise ? "CW" : "CCW", laps, omega * R, omega * omega * R);
+        ROS_INFO("[circle] R=%.2f m  H=%.2f m  T=%.2f s/lap (%s)  laps=%d  v=%.2f m/s  a_n=%.2f m/s^2  ramp=%.2f s",
+                 R, H, T, clockwise ? "CW" : "CCW", laps, omega * R, omega * omega * R, start_ramp_s);
         t_stream_start = now;
         phase = STREAM;
         break;
@@ -268,16 +273,29 @@ int main(int argc, char** argv) {
         if (!g_fcu.armed) { ROS_ERROR("[circle] disarmed during circle"); goAbort(); break; }
         if (!pose_ok)    { ROS_ERROR("[circle] pose timeout during circle"); goAbort(); break; }
 
-        // 参考轨迹：a = dir + sgn*theta, theta = omega*(t-t0)
-        const double th = omega * (now - t0).toSec();
-        const double a = dir + sgn * th;
+        // 参考轨迹：a = dir + sgn*phi(t)
+        // 起步平滑：角速度 phi' 在 start_ramp_s 内从 0 线性升到 omega，
+        // 避免悬停中瞬间出现满速圆周参考导致落后/内切（触发跟踪误差或半径保护）。
+        const double tc = std::max(0.0, (now - t0).toSec());
+        double phi = 0.0, dphi = 0.0, ddphi = 0.0;
+        if (start_ramp_s > 1e-6 && tc < start_ramp_s) {
+          phi = 0.5 * omega * tc * tc / start_ramp_s;
+          dphi = omega * tc / start_ramp_s;
+          ddphi = omega / start_ramp_s;
+        } else {
+          phi = omega * (tc - (start_ramp_s > 1e-6 ? 0.5 * start_ramp_s : 0.0));
+          dphi = omega;
+          ddphi = 0.0;
+        }
+        const double a = dir + sgn * phi;
         const double c = std::cos(a), s = std::sin(a);
         const double px_ref = cx + R * c;
         const double py_ref = cy + R * s;
-        const double vx = -R * sgn * omega * s;
-        const double vy =  R * sgn * omega * c;
-        const double ax = -R * omega * omega * c;
-        const double ay = -R * omega * omega * s;
+        const double vx = -R * sgn * dphi * s;
+        const double vy =  R * sgn * dphi * c;
+        // 向心加速度 + 起步段的切向加速度
+        const double ax = -R * dphi * dphi * c - R * sgn * ddphi * s;
+        const double ay = -R * dphi * dphi * s + R * sgn * ddphi * c;
 
         publish(px_ref, py_ref, H, vx, vy, ax, ay, kMaskPosVelAccXY);
 
@@ -286,7 +304,7 @@ int main(int argc, char** argv) {
         accum_ang += wrapPi(ang - prev_ang);
         prev_ang = ang;
         const double actual_laps = (sgn * accum_ang) / (2.0 * M_PI);
-        const double ref_laps = th / (2.0 * M_PI);
+        const double ref_laps = phi / (2.0 * M_PI);
 
         const double radial = std::hypot(g_pos.x - cx, g_pos.y - cy);
         const double err = std::hypot(std::hypot(g_pos.x - px_ref, g_pos.y - py_ref),

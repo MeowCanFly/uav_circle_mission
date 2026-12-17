@@ -2,7 +2,8 @@
   <!-- 绕方柱十圈任务节点（只启动节点，不含 MAVROS） -->
   <arg name="circle_radius" default="1.30"/>
   <arg name="circle_height" default="0.80"/>
-  <arg name="lap_period" default="3.0"/>
+  <arg name="lap_period" default="4.0"/>
+  <arg name="start_ramp_s" default="1.2"/>
   <arg name="laps" default="10"/>
   <arg name="dir_deg" default="0.0"/>
   <arg name="takeoff_dist" default="1.2"/>
@@ -15,6 +16,7 @@
   <param name="circle_mission/circle_radius" value="$(arg circle_radius)"/>
   <param name="circle_mission/circle_height" value="$(arg circle_height)"/>
   <param name="circle_mission/lap_period" value="$(arg lap_period)"/>
+  <param name="circle_mission/start_ramp_s" value="$(arg start_ramp_s)"/>
   <param name="circle_mission/laps" value="$(arg laps)"/>
   <param name="circle_mission/dir_deg" value="$(arg dir_deg)"/>
   <param name="circle_mission/takeoff_dist" value="$(arg takeoff_dist)"/>

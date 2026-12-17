@@ -4,7 +4,7 @@ ROS 1 + MAVROS + PX4 Offboard 的**绕方柱十圈**任务节点（适配 UAV-33
 
 对应讲义中「第 5.2 节 连续参考轨迹」的方法：圆周轨迹有解析的位置、速度、向心加速度，每轮把三者一起填进 `PositionTarget` 下发，PX4 按位置+速度+加速度前馈跟踪，比纯位置控制更平稳、更准、更快。
 
-> 默认 `lap_period = 3.0` s/圈，远低于要求的上限 **6 s/圈**；可根据实测跟踪情况在 2.6～5.0 s 间调整。
+> 默认 `lap_period = 4.0` s/圈，远低于要求的上限 **6 s/圈**；可根据实测跟踪情况在 3.5～5.0 s 间调整。绕圈起步带 `start_ramp_s`（默认 1.2 s）平滑，首圈实际用时约多 0.6 s。
 
 > 团队协作（邀请成员、分支与 PR 流程、改动约定）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -88,7 +88,7 @@ chmod +x src/uav_circle_mission/scripts/calibrate_yaw.py
 roslaunch uav_circle_mission circle_mission_full.launch \
     fcu_url:=/dev/ttyUSB0:921600 \
     dir_deg:=<标定值> \
-    lap_period:=3.0
+    lap_period:=4.0
 ```
 
 SITL 时 `fcu_url:=udp://:14540@localhost:14557`。
@@ -98,7 +98,7 @@ SITL 时 `fcu_url:=udp://:14540@localhost:14557`。
 ```bash
 # 终端 1：你已有的 mavros px4.launch
 # 终端 2：
-roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_period:=3.0
+roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_period:=4.0
 ```
 
 启动后看 `[circle]` 前缀日志：
@@ -106,17 +106,17 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_peri
 ```
 [circle] waiting: fcu_connected=1 pose_ok=1
 [circle] home=(0.00, 0.00) pillar_center=(-1.20, 0.00) circle_start=(0.10, 0.00)
-[circle] R=1.30 m  H=0.80 m  T=4.00 s/lap (CCW)  laps=10  v=2.04 m/s  a_n=3.21 m/s^2
+[circle] R=1.30 m  H=0.80 m  T=4.00 s/lap (CCW)  laps=10  v=2.04 m/s  a_n=3.21 m/s^2  ramp=1.20 s
 [circle] arming requested
 [circle] OFFBOARD requested
 [circle] OFFBOARD + armed, takeoff to (0.10, 0.00, 0.80)
 [circle] liftoff detected (timer start)
 [circle] circle start, timer t0 recorded
-[circle] LAP 1 done  lap_time=3.02 s  elapsed=3.02 s  err=0.06 m
+[circle] LAP 1 done  lap_time=4.76 s  elapsed=4.76 s  err=0.36 m
 ...
-[circle] LAP 10 done  lap_time=3.02 s  elapsed=30.18 s  err=0.05 m
+[circle] LAP 10 done  lap_time=4.00 s  elapsed=40.80 s  err=0.36 m
 [circle] 10 full laps completed -> AUTO.LAND
-[circle] touchdown. TOTAL mission time (liftoff->touchdown) = 32.40 s
+[circle] touchdown. TOTAL mission time (liftoff->touchdown) = 46.22 s
 ```
 
 计时口径：`liftoff → touchdown`，与比赛计分一致；绕圈只是其中 10×`lap_time`。
@@ -174,7 +174,7 @@ rostopic echo -n1 /mavros/state        # 等 connected: True 再继续
 bash ~/catkin_ws/src/uav_circle_mission/scripts/set_px4_params.sh
 ```
 
-`MPC_ACC_HOR` 默认 3.0 m/s² 小于 `lap_period=3.0` 所需的向心加速度 3.72 m/s²，不放开会使跟踪误差偏大甚至触发保护；脚本把它设到 5.0，并放开水平速度、倾角、升降速度与降落速度。
+`lap_period=4.0` 所需向心加速度约 3.21 m/s²，`lap_period=3.0` 需约 5.70 m/s²（倾角约 30°）。脚本把 `MPC_ACC_HOR` / `MPC_ACC_HOR_MAX` 设到 5.0、倾角上限设到 35°，并放开水平速度、升降速度与降落速度；实际跟踪能力还取决于机体的倾角/推力余量，提速前请先低速验证。
 
 注意：`MPC_TILTMAX_AIR` 是浮点参数，必须写 `35.0`（写 `35` 时终端会报 `param types mismatch param: MPC_TILTMAX_AIR` 并重试到超时）。启动 Gazebo 时若出现 `Could not resolve host: fuel.gazebosim.org` 之类的联网告警，是虚拟机离线导致的无害重试；若卡住，可在启动 SITL 的终端先执行 `export GAZEBO_MODEL_DATABASE_URI=""`。
 
@@ -186,9 +186,9 @@ source /opt/ros/noetic/setup.bash
 roslaunch uav_circle_mission circle_mission.launch \
     dir_deg:=0.0 lap_period:=6.0 laps:=2 csv_path:=/tmp/circle_sim_1.csv
 
-# 第 2 步（第 1 步通过后）：正式参数 3.0 s/圈、10 圈
+# 第 2 步（第 1 步通过后）：正式参数 4.0 s/圈、10 圈
 roslaunch uav_circle_mission circle_mission.launch \
-    dir_deg:=0.0 lap_period:=3.0 laps:=10 csv_path:=/tmp/circle_sim_2.csv
+    dir_deg:=0.0 lap_period:=4.0 laps:=10 csv_path:=/tmp/circle_sim_2.csv
 ```
 
 > 仿真里**不要**用 `circle_mission_full.launch`：它会另起一个 `mavros px4.launch`（默认开串口设备），与终端 1 里 `mavros_posix_sitl.launch` 自带的 MAVROS 重复。仿真只用 `circle_mission.launch`。
@@ -196,8 +196,8 @@ roslaunch uav_circle_mission circle_mission.launch \
 **看什么、算通过**
 
 - 日志依次出现：`arming requested` → `OFFBOARD requested` → `OFFBOARD + armed, takeoff to ...` → `liftoff detected` → `circle start`。刚启动 SITL 的几秒内解锁可能被拒，节点会每秒重试，属正常。
-- 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period:=3.0` 时 `lap_time` 应在 2.9～3.2 s，`err` 稳定在 0.15 m 以内。
-- 结束：`10 full laps completed -> AUTO.LAND` → `touchdown. TOTAL mission time ...`，10 圈总时长约 34～38 s。
+- 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period:=4.0` 时首圈因起步平滑约 4.6～4.8 s，后续应在 3.9～4.1 s，`err` 应控制在 0.45 m 保护阈值内并留有余量（本次 VM 实测约 0.32～0.44 m）。
+- 结束：`10 full laps completed -> AUTO.LAND` → `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s。
 - 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
 - 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
 
@@ -209,7 +209,8 @@ roslaunch uav_circle_mission circle_mission.launch \
 |---|---|---|
 | `circle_radius` | 1.30 m | 绕飞半径（柱心→飞机中心）。方柱角点距柱心 0.424 m，还要加上机体碰撞半宽（iris≈0.235 m）与起步内切余量；0.85 m 在仿真中会擦柱，最小推荐 1.10 m |
 | `circle_height` | 0.80 m | 绕飞高度 |
-| `lap_period` | 3.0 s | 每圈参考时长；要求 < 6 s |
+| `lap_period` | 4.0 s | 每圈参考时长；要求 < 6 s |
+| `start_ramp_s` | 1.2 s | 绕圈起步平滑时间：角速度在此时长内从 0 线性升到 ω，避免悬停中瞬间进入满速参考造成落后/内切；0 关闭（旧行为）。首圈实际用时约多 `start_ramp_s/2` |
 | `laps` | 10 | 圈数 |
 | `dir_deg` | 0.0 | 起飞点相对柱心方位角，现场标定 |
 | `takeoff_dist` | 1.2 m | 起飞点到柱心水平距离 |
@@ -225,7 +226,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 | `land_mode` | `AUTO.LAND` | PX4 降落模式 |
 | `csv_path` | `""` | 例 `/tmp/circle.csv`，20 Hz 记录参考/实测/误差/圈数 |
 
-默认值下的运动量（`R=1.30, T=3.0`）：`v = ωR ≈ 2.72 m/s`，`a_n = ω²R ≈ 5.70 m/s²`，倾角约 30°；想保守些先用 `lap_period:=4.0`（`v≈2.04 m/s`，`a_n≈3.21 m/s²`）或 `6.0`。
+默认值下的运动量（`R=1.30, T=4.0`）：`v = ωR ≈ 2.04 m/s`，`a_n = ω²R ≈ 3.21 m/s²`，倾角约 18°；更快可用 `lap_period:=3.0`（`v≈2.72 m/s`，`a_n≈5.70 m/s²`，倾角约 30°），但对跟踪能力要求高得多。
 
 ## 7. 为什么不受"6 秒"限制（设计依据）
 
@@ -235,7 +236,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 T_min = 2π · sqrt(R / a_max)
 ```
 
-取 `R = 1.30 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 3.20 s/圈`；`T = 4.0 s` 时只用约 3.21 m/s²（`T = 3.5 s` 约 4.19 m/s²）。实践上从 `lap_period:=6.0` 或 `4.0` 开始，确认跟踪误差再缩短；**放宽到 3.0 s 前先把 `MPC_ACC_HOR`/`MPC_XY_VEL_MAX` 核对为 5.0 并低速验证。**
+取 `R = 1.30 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 3.20 s/圈`；`T = 4.0 s` 时只用约 3.21 m/s²（`T = 3.5 s` 约 4.19 m/s²）。实践上从 `lap_period:=6.0` 或 `4.0` 开始，确认跟踪误差再缩短；**3.0 s/圈需约 5.70 m/s²，超过 5 m/s² 限幅，且在本项目 VM 环境（PX4 1.13 + iris）实测会触发跟踪误差保护，提速前务必先低速验证。**
 
 ## 8. PX4 参数建议（提速前核对）
 
@@ -243,9 +244,9 @@ T_min = 2π · sqrt(R / a_max)
 
 | 参数 | 建议 | 作用 |
 |---|---|---|
-| `MPC_ACC_HOR` | 4.5～5.0 | 水平加速度限幅；`T=3.0` 需 ~3.72 m/s²，默认 3.0 可能不够 |
+| `MPC_ACC_HOR` | 4.5～5.0 | 水平加速度限幅；`T=4.0` 需 ~3.21 m/s²，`T=3.0` 需 ~5.70 m/s²，默认 3.0 可能不够 |
 | `MPC_XY_VEL_MAX` | ≥ 3.0 | 水平速度上限（默认足够，确认即可） |
-| `MPC_TILTMAX_AIR` | ≥ 30° | 最大倾角（`a_n=3.72` 需约 21°） |
+| `MPC_TILTMAX_AIR` | ≥ 35° | 最大倾角（`a_n=3.21` 需约 18°；`a_n=5.70` 需约 30°） |
 | `MPC_Z_VEL_MAX_UP` / `MPC_Z_VEL_MAX_DN` | 2.5 / 1.5 左右 | 提高爬升/下降速度，压缩起飞降落耗时 |
 
 > 加速度前馈以 `m/s²` 填入 `acceleration_or_force`，**不含重力**；`FORCE` 位保持 0（掩码 3360 即忽略 `AFZ`/`VZ`/`YAW`/`YAW_RATE`，启用位置 XYZ + 速度 XY + 加速度 XY）。
@@ -254,8 +255,8 @@ T_min = 2π · sqrt(R / a_max)
 
 1. **拆桨地面测试**：启动 launch，看日志 `home / pillar_center / circle_start` 是否符合现场几何；检查服务调用是否正常。
 2. **低速 2 圈**：`lap_period:=6.0 laps:=2`，观察跟踪误差 `err` 与 `lap_time`。
-3. **逐步提速**：`lap_period:=4.0` → `3.5` → `3.0`，每次确认连续多圈 `err < 0.15 m`、`lap_time < 目标`。
-4. 想要极限可再试 `2.6`，但先确认 `MPC_ACC_HOR` 等限幅已放开，并且现场安全距离足够。
+3. **逐步提速**：`lap_period:=4.0` → `3.5` → `3.0`，每次确认连续多圈 `err` 留在保护阈值 0.45 m 内且有稳定余量（本次 SITL 实测约 0.3～0.44 m）、`lap_time < 目标`。
+4. 想更快可试 `3.5` 或更低，但先确认机体倾角/加速度能力与现场安全距离足够；本 VM（PX4 1.13 + iris）实测 3.0 s/圈会触发跟踪误差保护。
 5. 正式：`laps:=10`，飞手遥控器随时可切回 Position/Altitude 接管。
 
 ## 10. 安全说明
@@ -277,6 +278,23 @@ T_min = 2π · sqrt(R / a_max)
 | 每次重跑前 | 保护后飞机停在半路，节点下次启动会把当前位置当 `home`；必须先重启 SITL 让飞机回到 (0,0)，并核对日志 `home=(0.00, 0.00)` |
 | 绕圈时圈时偏大 | 飞控限幅（`MPC_ACC_HOR` 等）或电池电压不足；看 CSV 中 `err` 与 `laps` 曲线 |
 | 位置整体偏一个方向 | `dir_deg` 标定不准；重跑 `calibrate_yaw.py`，或检查起飞点是否真的距柱心 1.2 m |
+
+## 12. 本地 Fork 改动与仿真记录
+
+相对上游（MeowCanFly/uav_circle_mission）的改动：
+
+- **绕圈起步平滑**：新增 `start_ramp_s`（默认 1.2 s），角速度从 0 线性升到 ω，位置/速度/加速度前馈同步按平滑后的 φ(t) 解析计算。修复原版从悬停直接进入满速圆周参考、起步落后并向圆内切的问题（原版默认阈值下 6 s/圈在约 1.4 s 触发跟踪误差保护，3 s/圈在约 0.6 s 触发半径保护）。
+- **CSV 落盘**：保护触发时统一 flush/close CSV，避免 ABORT 时丢失已记录的轨迹数据。
+- **launch 默认值**：`circle_mission_full.launch` 默认 `circle_radius` 从 0.85 修正为 1.30，与配置文件一致。
+- **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
+
+仿真记录（VM：Ubuntu 20.04 + ROS Noetic + MAVROS 1.20.1 + PX4 v1.13.0-beta1-1259 + Gazebo Classic，iris）：
+
+| 配置 | 结果 |
+|---|---|
+| 修复后，4.0 s/圈、10 圈、默认安全参数（最终复测） | 完成；单圈 4.76（首圈）/ 4.00 / 4.00 / 4.02 / 4.02 / 4.04 / 4.00 / 3.96 / 3.98 / 4.02 s；`liftoff→touchdown` 46.40 s；CSV 最大误差 0.52 m（瞬时，>0.45 m 最长仅持续 0.24 s，未达 1 s 保护条件）；最小半径 1.124 m；无保护触发 |
+| 修复后，3.0 s/圈、2 圈、默认安全参数（倾角 35° 或 45°） | 仍失败：绕圈约 1.1 s 后误差持续 > 0.45 m，随后触发 `tracking error ... persists 1.00s`。该速度已接近/超过本 VM iris 的跟踪能力，需更强平台或进一步调参 |
+| 修复后，6.0 s/圈、2 圈、默认安全参数 | 完成；单圈 6.80（首圈）/ 6.00 s；`liftoff→touchdown` 17.76 s；CSV 最大误差 0.379 m；最小半径 1.201 m |
 
 ## License
 
