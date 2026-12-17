@@ -105,11 +105,11 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_peri
 
 ```
 [circle] waiting: fcu_connected=1 pose_ok=1
-[circle] home=(1.20, 0.00) pillar_center=(0.00, 0.00) circle_start=(0.85, 0.00)
-[circle] R=0.85 m  H=0.80 m  T=3.00 s/lap (CCW)  laps=10  v=1.78 m/s  a_n=3.72 m/s^2
+[circle] home=(0.00, 0.00) pillar_center=(-1.20, 0.00) circle_start=(0.10, 0.00)
+[circle] R=1.30 m  H=0.80 m  T=4.00 s/lap (CCW)  laps=10  v=2.04 m/s  a_n=3.21 m/s^2
 [circle] arming requested
 [circle] OFFBOARD requested
-[circle] OFFBOARD + armed, takeoff to (0.85, 0.00, 0.80)
+[circle] OFFBOARD + armed, takeoff to (0.10, 0.00, 0.80)
 [circle] liftoff detected (timer start)
 [circle] circle start, timer t0 recorded
 [circle] LAP 1 done  lap_time=3.02 s  elapsed=3.02 s  err=0.06 m
@@ -207,7 +207,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `circle_radius` | 0.85 m | 绕飞半径（柱心→飞机中心）。方柱角点距柱心 0.424 m，0.85 m 留约 0.43 m 余量 |
+| `circle_radius` | 1.30 m | 绕飞半径（柱心→飞机中心）。方柱角点距柱心 0.424 m，还要加上机体碰撞半宽（iris≈0.235 m）与起步内切余量；0.85 m 在仿真中会擦柱，最小推荐 1.10 m |
 | `circle_height` | 0.80 m | 绕飞高度 |
 | `lap_period` | 3.0 s | 每圈参考时长；要求 < 6 s |
 | `laps` | 10 | 圈数 |
@@ -219,13 +219,13 @@ roslaunch uav_circle_mission circle_mission.launch \
 | `auto_arm_offboard` | true | false = 飞手手动解锁并切 OFFBOARD，节点只等状态 |
 | `pose_timeout` | 0.5 s | 定位超时保护 |
 | `max_track_err` / `max_err_persist` | 0.45 m / 1.0 s | 跟踪误差保护 |
-| `min_safe_radius` | 0.60 m | 实际半径小于该值立即保护（太贴柱） |
+| `min_safe_radius` | 0.85 m | 实际半径小于该值立即保护（太贴柱）。必须大于 0.424 m + 机体半宽，否则擦柱前来不及触发 |
 | `max_ref_extra_laps` | 0.75 | 参考进度领先实际超过该圈数 → 保护 |
 | `abort_land` | false | 保护动作：false 原地保持等飞手；true 直接降落 |
 | `land_mode` | `AUTO.LAND` | PX4 降落模式 |
 | `csv_path` | `""` | 例 `/tmp/circle.csv`，20 Hz 记录参考/实测/误差/圈数 |
 
-默认值下的运动量（`R=0.85, T=3.0`）：`v = ωR ≈ 1.78 m/s`，`a_n = ω²R ≈ 3.72 m/s²`，倾角约 21°。
+默认值下的运动量（`R=1.30, T=3.0`）：`v = ωR ≈ 2.72 m/s`，`a_n = ω²R ≈ 5.70 m/s²`，倾角约 30°；想保守些先用 `lap_period:=4.0`（`v≈2.04 m/s`，`a_n≈3.21 m/s²`）或 `6.0`。
 
 ## 7. 为什么不受"6 秒"限制（设计依据）
 
@@ -235,7 +235,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 T_min = 2π · sqrt(R / a_max)
 ```
 
-取 `R = 0.85 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 2.59 s/圈`；`T = 3.0 s` 时只用到约 3.72 m/s²，留出跟踪误差与安全余量。**放宽 `lap_period` 到 2.6 s 前，先确认飞控参数允许并低速验证。**
+取 `R = 1.30 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 3.20 s/圈`；`T = 4.0 s` 时只用约 3.21 m/s²（`T = 3.5 s` 约 4.19 m/s²）。实践上从 `lap_period:=6.0` 或 `4.0` 开始，确认跟踪误差再缩短；**放宽到 3.0 s 前先把 `MPC_ACC_HOR`/`MPC_XY_VEL_MAX` 核对为 5.0 并低速验证。**
 
 ## 8. PX4 参数建议（提速前核对）
 
@@ -260,7 +260,7 @@ T_min = 2π · sqrt(R / a_max)
 
 ## 10. 安全说明
 
-- **半径**：不要为了缩短圈时而把 `R` 降到 0.7 m 以下；方柱角点 0.424 m + 机体/桨叶半径，`0.85 m` 是安全与速度的折中。`min_safe_radius` 默认 0.60 m，实际半径低于此立即 ABORT 保持。
+- **半径**：`R` 不能只按“角点到柱心 0.424 m”算净空，必须再加机体/桨叶碰撞半宽，以及起步从静止加速时轨迹向圆内切的余量。建议 `R ≥ 1.10 m`，默认 `1.30 m`；`min_safe_radius` 默认 `0.85 m`，实际半径低于此立即 ABORT 保持。若机体更大，按 `R ≥ 0.424 + 机体半宽 + 0.45 m` 取。
 - **进入 Offboard**：节点会先连续发设定值 ≥ `prestream_s`（2 s，>2 Hz），再请求解锁与 OFFBOARD。
 - **ABORT 行为**：默认原地位置保持并打印 `ABORT ... Take over with RC!`，不会自动乱飞；确认环境安全后可设 `abort_land:=true` 直接降落。
 - **定位**：依赖 `/mavros/local_position/pose` 有效（EKF/光流/GPS 任一定位源）。超时 0.5 s 触发 ABORT。
@@ -273,6 +273,8 @@ T_min = 2π · sqrt(R / a_max)
 | 一直 `waiting: pose_ok=0` | 检查 MAVROS 是否收到定位、话题 `/mavros/local_position/pose` 是否有数据、`fcu_url` 是否正确 |
 | 不切 OFFBOARD / 不解锁 | 检查遥控器、飞行前检查项、是否在地面且无故障；可改用 `auto_arm_offboard:=false` 手动解锁后切 OFFBOARD |
 | `ABORT: holding` | 看错误日志：`tracking error ... persists` 或 `pose timeout` 或 `too close to pillar`。降低速度/检查定位后重试 |
+| 起飞后几秒内 `err` 冲到 0.6 m 以上、保持点贴在某条直线（如 y≈0.56 或 x≈-0.56 附近） | 典型"擦柱"：半径太小（0.85 m 时机身碰撞盒距柱角只剩约 0.09 m），飞机内切撞上方柱后被卡住。把 `circle_radius` 加到 1.10～1.30 m，`min_safe_radius` 设 0.85，并重启 SITL 再飞 |
+| 每次重跑前 | 保护后飞机停在半路，节点下次启动会把当前位置当 `home`；必须先重启 SITL 让飞机回到 (0,0)，并核对日志 `home=(0.00, 0.00)` |
 | 绕圈时圈时偏大 | 飞控限幅（`MPC_ACC_HOR` 等）或电池电压不足；看 CSV 中 `err` 与 `laps` 曲线 |
 | 位置整体偏一个方向 | `dir_deg` 标定不准；重跑 `calibrate_yaw.py`，或检查起飞点是否真的距柱心 1.2 m |
 

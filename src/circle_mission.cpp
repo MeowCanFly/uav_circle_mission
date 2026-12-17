@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
   ros::NodeHandle pnh("~");
 
   // ---------------- 参数 ----------------
-  double R = 0.85;              // 绕飞圆半径（柱心到飞机中心的水平距离）
+  double R = 1.30;              // 绕飞圆半径（柱心到飞机中心的水平距离），留出机身/桨叶与内切余量
   double H = 0.80;              // 绕飞高度
   double T = 3.0;               // 每圈参考时长（秒），要求 < 6 s，默认 3.0 留足余量
   int laps = 10;                // 圈数
@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
   double max_track_err = 0.45;  // 跟踪误差阈值（m）
   double max_err_persist = 1.0; // 误差持续超限时间（s）
   double max_ref_extra_laps = 0.75;  // 参考进度领先实际超过该圈数 -> 保护
-  double min_safe_radius = 0.60;     // 实际半径小于该值（太贴柱）-> 保护
+  double min_safe_radius = 0.85;     // 实际半径小于该值（太贴柱）-> 保护（需大于角点+机体半宽）
   bool abort_land = false;      // 保护动作：false=原地保持等飞手，true=切降落
   std::string land_mode = "AUTO.LAND";
   std::string csv_path;         // 非空则记录 CSV

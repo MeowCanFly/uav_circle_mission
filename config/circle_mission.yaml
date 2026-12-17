@@ -2,7 +2,9 @@
 # 通过 circle_mission.launch 加载，launch 的 arg 会覆盖这里对应的值。
 
 # ---------- 几何 ----------
-circle_radius: 0.85      # 绕飞圆半径（柱心到飞机中心的水平距离）
+circle_radius: 1.30      # 绕飞圆半径（柱心到飞机中心的水平距离）
+                         # 0.6m 方柱角点距柱心 0.424m，还要容纳机身/桨叶半宽 + 起步内切余量；
+                         # 0.85m 在 iris/UAV-330 上会因角点净空不足而擦柱（仿真已复现），故用 1.30m
 circle_height: 0.80      # 绕飞高度（m）
 dir_deg: 0.0             # 起飞点相对柱心的方位角（度）。现场用 scripts/calibrate_yaw.py 标定
 takeoff_dist: 1.2        # 起飞点到柱心的水平距离（m）
@@ -23,7 +25,8 @@ pose_timeout: 0.5        # 定位反馈超时（s）
 max_track_err: 0.45      # 跟踪误差阈值（m）
 max_err_persist: 1.0     # 误差持续超过阈值多久触发保护（s）
 max_ref_extra_laps: 0.75 # 参考进度领先实际超过该圈数 -> 保护
-min_safe_radius: 0.60    # 实际绕飞半径小于该值（太贴柱）立即保护（m）
+min_safe_radius: 0.85    # 实际绕飞半径小于该值（太贴柱）立即保护（m）
+                         # 必须大于 方柱半对角(0.424) + 机体碰撞半宽(iris≈0.235)，否则擦柱时来不及保护
 abort_land: false        # 保护动作：false = 原地位置保持等飞手接管；true = 直接切降落
 
 # ---------- 记录 ----------

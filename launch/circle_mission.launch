@@ -1,6 +1,6 @@
 <launch>
   <!-- 绕方柱十圈任务节点（只启动节点，不含 MAVROS） -->
-  <arg name="circle_radius" default="0.85"/>
+  <arg name="circle_radius" default="1.30"/>
   <arg name="circle_height" default="0.80"/>
   <arg name="lap_period" default="3.0"/>
   <arg name="laps" default="10"/>
