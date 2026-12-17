@@ -1,0 +1,33 @@
+<launch>
+  <!-- 一键：MAVROS(px4) + 绕方柱十圈任务节点 -->
+  <arg name="fcu_url" default="/dev/ttyUSB0:921600"/>
+  <arg name="gcs_url" default=""/>
+  <arg name="circle_radius" default="0.85"/>
+  <arg name="circle_height" default="0.80"/>
+  <arg name="lap_period" default="3.0"/>
+  <arg name="laps" default="10"/>
+  <arg name="dir_deg" default="0.0"/>
+  <arg name="takeoff_dist" default="1.2"/>
+  <arg name="clockwise" default="false"/>
+  <arg name="auto_arm_offboard" default="true"/>
+  <arg name="csv_path" default=""/>
+  <arg name="config" default="$(find uav_circle_mission)/config/circle_mission.yaml"/>
+
+  <include file="$(find mavros)/launch/px4.launch">
+    <arg name="fcu_url" value="$(arg fcu_url)"/>
+    <arg name="gcs_url" value="$(arg gcs_url)"/>
+  </include>
+
+  <include file="$(find uav_circle_mission)/launch/circle_mission.launch">
+    <arg name="circle_radius" value="$(arg circle_radius)"/>
+    <arg name="circle_height" value="$(arg circle_height)"/>
+    <arg name="lap_period" value="$(arg lap_period)"/>
+    <arg name="laps" value="$(arg laps)"/>
+    <arg name="dir_deg" value="$(arg dir_deg)"/>
+    <arg name="takeoff_dist" value="$(arg takeoff_dist)"/>
+    <arg name="clockwise" value="$(arg clockwise)"/>
+    <arg name="auto_arm_offboard" value="$(arg auto_arm_offboard)"/>
+    <arg name="csv_path" value="$(arg csv_path)"/>
+    <arg name="config" value="$(arg config)"/>
+  </include>
+</launch>

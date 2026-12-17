@@ -1,0 +1,10 @@
+build/
+devel/
+install/
+*.bag
+*.csv
+*.log
+*.pyc
+__pycache__/
+.vscode/
+.idea/

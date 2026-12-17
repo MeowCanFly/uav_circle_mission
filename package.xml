@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uav_circle_mission</name>
+  <version>1.0.0</version>
+  <description>
+    ROS 1 + MAVROS + PX4 Offboard node for circling a 60x60 cm square pillar for 10 laps.
+    Uses analytic circular trajectory with position + velocity + acceleration feedforward
+    on PositionTarget, feedback-based lap counting, automatic takeoff and AUTO.LAND,
+    and timing from liftoff to touchdown.
+  </description>
+  <maintainer email="2505733181@qq.com">LIU ZIHAN</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <depend>roscpp</depend>
+  <depend>mavros_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+</package>
