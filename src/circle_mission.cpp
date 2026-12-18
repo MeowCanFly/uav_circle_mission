@@ -274,14 +274,19 @@ int main(int argc, char** argv) {
         if (!pose_ok)    { ROS_ERROR("[circle] pose timeout during circle"); goAbort(); break; }
 
         // 参考轨迹：a = dir + sgn*phi(t)
-        // 起步平滑：角速度 phi' 在 start_ramp_s 内从 0 线性升到 omega，
-        // 避免悬停中瞬间出现满速圆周参考导致落后/内切（触发跟踪误差或半径保护）。
+        // 起步平滑（半余弦/S 曲线）：角速度 phi' 在 start_ramp_s 内按
+        //   phi'(t) = omega * (1 - cos(pi*t/tau)) / 2
+        // 从 0 平滑升到 omega，角加速度从 0 开始并回到 0，因此参考加加速度有界
+        // （最大切向加加速度 = R*omega*pi^2/(2*tau^2)，T=4s 时约 7 m/s^3），
+        // 避免悬停中瞬间进入满速参考导致落后/内切，也避免加速度阶跃超出真实机体 jerk 能力。
         const double tc = std::max(0.0, (now - t0).toSec());
         double phi = 0.0, dphi = 0.0, ddphi = 0.0;
         if (start_ramp_s > 1e-6 && tc < start_ramp_s) {
-          phi = 0.5 * omega * tc * tc / start_ramp_s;
-          dphi = omega * tc / start_ramp_s;
-          ddphi = omega / start_ramp_s;
+          const double tau = start_ramp_s;
+          const double x = M_PI * tc / tau;
+          phi = omega * (0.5 * tc - tau / (2.0 * M_PI) * std::sin(x));
+          dphi = omega * 0.5 * (1.0 - std::cos(x));
+          ddphi = omega * 0.5 * (M_PI / tau) * std::sin(x);
         } else {
           phi = omega * (tc - (start_ramp_s > 1e-6 ? 0.5 * start_ramp_s : 0.0));
           dphi = omega;
