@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-mock_radar_pillar.py — 仿真测试用：合成 Livox 点云，模拟雷达看到一根方柱。
+mock_radar_pillar.py — 仿真测试用：合成 Livox 点云，模拟雷达看到一根方柱或圆柱。
 
 在没有真实 Livox 的 SITL 里，按 Livox MID360 的视场（水平 360°、垂直 -7°~+52°）
-从传感器位置发射光线，与方柱（默认中心 (-1.2, 0)、0.6×0.6×1.8 m）和地面求交，
-把命中点变换回 laser_livox 传感器系，发布 livox_ros_driver2/CustomMsg 到 /livox/lidar。
-配合 scripts/radar_pillar.py（PILLAR_SOURCE=radar）即可在仿真里验证“雷达自动测柱心”
-整条链路，无需真实雷达，也不依赖 task-5 感知节点。
+从传感器位置发射光线，与柱体（默认方柱中心 (-1.2, 0)、0.6×0.6×1.8 m；--shape cyl
+时为圆柱，--radius 设半径）和地面求交，把命中点变换回 laser_livox 传感器系，发布
+livox_ros_driver2/CustomMsg 到 /livox/lidar。配合 scripts/radar_pillar.py
+（PILLAR_SOURCE=radar）即可在仿真里验证“雷达自动测柱心”整条链路，无需真实雷达，
+也不依赖 task-5 感知节点。
 
 依赖：livox_ros_driver2 消息（VM 的 airhust_ws 已含）、numpy、MAVROS 位姿。
 用法：
   source ~/airhust_ws/devel/setup.bash --extend   # 提供 livox_ros_driver2 消息
-  python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0
+  python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0            # 方柱
+  python3 scripts/mock_radar_pillar.py --shape cyl --radius 0.3 --pillar-x -1.2  # 圆柱
 """
 import argparse
 import math
@@ -55,11 +57,33 @@ def ray_box(o, d, bmin, bmax):
     return np.where(ok & (t > 0.0), t, np.inf)
 
 
+def ray_cyl(o, d, cxy, r, h):
+    """向量化光线-竖直圆柱求交（底 z=0、顶 z=h），返回命中距离（无命中为 inf）。"""
+    ox = o[:, 0] - cxy[0]
+    oy = o[:, 1] - cxy[1]
+    dx, dy = d[:, 0], d[:, 1]
+    a = dx * dx + dy * dy
+    b = 2 * (ox * dx + oy * dy)
+    cc = ox * ox + oy * oy - r * r
+    disc = b * b - 4 * a * cc
+    sq = np.sqrt(np.maximum(disc, 0.0))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1 = (-b - sq) / (2 * a)
+        t2 = (-b + sq) / (2 * a)
+    t = np.where(t1 > 1e-6, t1, t2)
+    z = o[:, 2] + t * d[:, 2]
+    good = (disc >= 0) & (t > 1e-6) & (z >= 0) & (z <= h) & (a > 1e-12)
+    return np.where(good, t, np.inf)
+
+
 def main():
-    ap = argparse.ArgumentParser(description="合成方柱 Livox 点云（仿真测试）")
+    ap = argparse.ArgumentParser(description="合成方柱/圆柱 Livox 点云（仿真测试）")
     ap.add_argument("--pillar-x", type=float, default=-1.2)
     ap.add_argument("--pillar-y", type=float, default=0.0)
-    ap.add_argument("--pillar-size", type=float, default=0.6)
+    ap.add_argument("--shape", choices=["box", "cyl"], default="box",
+                    help="柱体形状：box 方柱（默认）/cyl 圆柱")
+    ap.add_argument("--pillar-size", type=float, default=0.6, help="方柱横截面边长（m）")
+    ap.add_argument("--radius", type=float, default=0.3, help="圆柱半径（m，--shape cyl 时生效）")
     ap.add_argument("--pillar-height", type=float, default=1.8)
     ap.add_argument("--points", type=int, default=20000)
     ap.add_argument("--rate", type=float, default=10.0)
@@ -94,9 +118,14 @@ def main():
     el_lo, el_hi = math.radians(-7.0), math.radians(52.0)
     n = args.points
     rate = rospy.Rate(args.rate)
-    rospy.loginfo("[circle] 方柱中心=(%.2f, %.2f) 尺寸=%.2f 高=%.2f -> %s",
-                  args.pillar_x, args.pillar_y, args.pillar_size,
-                  args.pillar_height, args.cloud_topic)
+    if args.shape == "cyl":
+        rospy.loginfo("[circle] 圆柱中心=(%.2f, %.2f) 半径=%.2f 高=%.2f -> %s",
+                      args.pillar_x, args.pillar_y, args.radius,
+                      args.pillar_height, args.cloud_topic)
+    else:
+        rospy.loginfo("[circle] 方柱中心=(%.2f, %.2f) 尺寸=%.2f 高=%.2f -> %s",
+                      args.pillar_x, args.pillar_y, args.pillar_size,
+                      args.pillar_height, args.cloud_topic)
 
     while not rospy.is_shutdown():
         pose = pose_holder["p"]
@@ -116,7 +145,11 @@ def main():
         d = d_sensor @ R.T  # map 系方向
         o = np.broadcast_to(t, (n, 3))
 
-        t_box = ray_box(o, d, bmin, bmax)
+        if args.shape == "cyl":
+            t_box = ray_cyl(o, d, (args.pillar_x, args.pillar_y),
+                            args.radius, args.pillar_height)
+        else:
+            t_box = ray_box(o, d, bmin, bmax)
         with np.errstate(divide="ignore", invalid="ignore"):
             t_gnd = np.where(d[:, 2] < -1e-9, (0.0 - t[2]) / d[:, 2], np.inf)
         t_hit = np.minimum(t_box, t_gnd)

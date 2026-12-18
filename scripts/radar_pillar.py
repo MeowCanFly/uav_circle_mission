@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-radar_pillar.py — 起飞前用雷达自动测方柱柱心，替代手填 DIR_DEG / TAKEOFF_DIST。
+radar_pillar.py — 起飞前用雷达自动测柱心，替代手填 DIR_DEG / TAKEOFF_DIST。
+支持方柱与圆柱，默认 auto 自动区分形状。
 
 直接订阅 Livox 原始点云 /livox/lidar（livox_ros_driver2/CustomMsg，laser_livox 系）
 与 /mavros/local_position/pose（map 系），把点变换到 map 系、滤除地面/杂波、聚类出
-竖直柱体，再按“可见面 + 已知方柱尺寸”重建柱心（不依赖 task-5 的圆拟合感知）：
+竖直柱体，再按形状重建柱心（不依赖 task-5 的感知节点）：
 
-  方柱横截面是边长 S 的正方形。从外部一点最多看到 3 个面，XY 凸包分别为
+  圆柱：侧面回波在 XY 共圆，Kasa 圆拟合的 median 径向误差极小 -> 圆心即轴线中心。
+  方柱：横截面是边长 S 的正方形，从外部最多看到 3 个面，XY 凸包分别为
     1 面 -> 线段（长 S）：柱心 = 线段中点 + (S/2)·背向传感器的法向
     2 面 -> 三角形（含一条长 S√2 的“封口”对角边）：柱心 = 近角 + (S/2)·(两实边单位向量和)
     3 面 -> 完整正方形：柱心 = 四角均值
-  按凸包最长边是否为对角边（> 1.25·S）来区分 2 面与 3 面，避免杂散角点误判。
-  该方法在 24 个方位角 × 6 组随机点云（合成光线投射）上验证，柱心误差 < 0.001 m。
+  按凸包最长边是否为对角边（> 1.25·S）区分 2 面与 3 面，避免杂散角点误判。
+  方柱正对视图退化为线段（圆拟合秩亏），转角/三面圆拟合径向误差较大且圆心偏，
+  故不能用圆拟合，必须用上述几何法。
+
+  auto 判据：圆拟合成功且 median 径向误差 <= --circle-err-thresh（默认 0.025 m）
+  且半径在 [--min-radius, --max-radius] -> 圆柱；否则按方柱几何法。
+  离线验证（合成光线投射，多方位角）：圆柱圆拟合误差≈0、方柱几何法误差 < 0.001 m。
 
 随后用飞机当前位姿与柱心计算（与 circle_mission 的 cx = hx - takeoff_dist*cos(dir) 一致）：
     takeoff_dist = hypot(pose.x - cx, pose.y - cy)
@@ -20,7 +27,7 @@ radar_pillar.py — 起飞前用雷达自动测方柱柱心，替代手填 DIR_D
 
 运行一次即退出：成功 exit 0，失败/超时 exit 1。供 shell/circle.sh 预检调用。
 stdout 末尾输出机器可读结果：
-    RADAR_PILLAR OK dir_deg=... takeoff_dist=... cx=... cy=... span=... height=... ncl=...
+    RADAR_PILLAR OK dir_deg=... takeoff_dist=... cx=... cy=... shape=cyl|sq measure=... height=... ncl=...
     RADAR_PILLAR FAIL <原因>
 
 依赖：numpy、livox_ros_driver2 消息（运行时 source 含该消息的工作空间，如 ~/airhust_ws）。
@@ -123,6 +130,58 @@ def estimate_center(corners, sensor_xy, half_size, size):
     return corners.mean(axis=0), "quad"
 
 
+def fit_circle(pts):
+    """Kasa 圆拟合，返回 (center_xy, radius, median_radial_error)；退化时返回 (None, None, None)。"""
+    if len(pts) < 3:
+        return None, None, None
+    origin = pts.mean(axis=0)
+    x = pts[:, 0] - origin[0]
+    y = pts[:, 1] - origin[1]
+    design = np.stack([2 * x, 2 * y, np.ones_like(x)], axis=1)
+    target = x * x + y * y
+    sol, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
+    if rank < 3:
+        return None, None, None
+    center = origin + sol[:2]
+    r2 = sol[2] + sol[0] ** 2 + sol[1] ** 2
+    if not np.isfinite(r2) or r2 <= 0:
+        return None, None, None
+    radius = math.sqrt(r2)
+    err = np.abs(np.linalg.norm(pts - center, axis=1) - radius)
+    return center, float(radius), float(np.median(err))
+
+
+def detect_center(pts_xy, sensor_xy, half_size, size, shape,
+                  circle_err_thresh, min_radius, max_radius):
+    """自动区分圆柱/方柱并重建中心，返回 (center_xy, shape, radius_or_span)。
+
+    圆柱：侧面回波共圆，圆拟合径向误差极小 -> 用圆拟合中心（即轴线）。
+    方柱：正对退化为线段（圆拟合秩亏）、转角/三面径向误差较大且圆心偏 -> 用凸包几何法。
+    判据：圆拟合成功且 median 径向误差 <= circle_err_thresh 且半径合理 -> 圆柱；否则方柱。
+    """
+    if shape in ("auto", "cylinder"):
+        center, radius, med = fit_circle(pts_xy)
+        if (center is not None and med is not None
+                and med <= circle_err_thresh
+                and min_radius <= radius <= max_radius):
+            return center, "cyl", radius
+        if shape == "cylinder":
+            return None, "fail", 0.0
+    # 方柱（auto 回退或显式 square）
+    hull = convex_hull(pts_xy)
+    corners = simplify_corners(hull)
+    center, kind = estimate_center(corners, sensor_xy, half_size, size)
+    if center is None:
+        return None, "fail", 0.0
+    edges = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+    if len(edges) and edges.max() > size * 1.5:
+        return None, "fail", 0.0
+    if kind == "seg" and len(edges) and edges[0] < size * 0.6:
+        return None, "fail", 0.0
+    span = float(max(np.ptp(pts_xy[:, 0]), np.ptp(pts_xy[:, 1])))
+    return center, "sq", span
+
+
 def cluster_xy(points, cell):
     """XY 网格连通域聚类，返回每个聚类的点索引列表。"""
     if len(points) == 0:
@@ -165,10 +224,16 @@ def median(values):
 # ---------------- ROS 预检主流程 ----------------
 
 def main():
-    ap = argparse.ArgumentParser(description="自动雷达测方柱柱心（起飞前预检）")
+    ap = argparse.ArgumentParser(description="自动雷达测柱心（起飞前预检，支持方柱/圆柱）")
     ap.add_argument("--cloud-topic", default="/livox/lidar")
     ap.add_argument("--pose-topic", default="/mavros/local_position/pose")
+    ap.add_argument("--shape", choices=["auto", "square", "cylinder"], default="auto",
+                    help="柱体形状：auto 自动区分（默认）/square 方柱/cylinder 圆柱")
     ap.add_argument("--pillar-size", type=float, default=0.6, help="方柱横截面边长 S（m）")
+    ap.add_argument("--circle-err-thresh", type=float, default=0.025,
+                    help="auto 判圆柱的圆拟合 median 径向误差上限（m）")
+    ap.add_argument("--min-radius", type=float, default=0.05, help="圆柱半径下限（m）")
+    ap.add_argument("--max-radius", type=float, default=1.0, help="圆柱半径上限（m）")
     ap.add_argument("--min-frames", type=int, default=5, help="连续有效检测帧数")
     ap.add_argument("--timeout", type=float, default=30.0, help="总超时秒数")
     ap.add_argument("--min-dist", type=float, default=0.8)
@@ -201,7 +266,8 @@ def main():
     R_bs = rpy_to_rot(*args.sensor_rpy)
 
     state = {"pose": None, "pose_t": None, "centers": [], "consec": 0,
-             "last_span": 0.0, "last_height": 0.0, "last_ncl": 0, "multi_warned": False}
+             "last_span": 0.0, "last_height": 0.0, "last_ncl": 0,
+             "last_shape": "?", "multi_warned": False}
 
     def pose_cb(msg):
         state["pose"] = msg
@@ -243,19 +309,12 @@ def main():
             vspan = cp[:, 2].max() - cp[:, 2].min()
             if vspan < args.min_vertical_span:
                 continue
-            hull = convex_hull(cp[:, :2])
-            corners = simplify_corners(hull)
-            center, kind = estimate_center(corners, t[:2], half, args.pillar_size)
+            center, shape, measure = detect_center(
+                cp[:, :2], t[:2], half, args.pillar_size, args.shape,
+                args.circle_err_thresh, args.min_radius, args.max_radius)
             if center is None:
                 continue
-            # 尺寸合理性：凸包最长边不超过 1.5·S（对角边≈1.414·S），排除过大杂波
-            edges = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
-            if len(edges) and edges.max() > args.pillar_size * 1.5:
-                continue
-            if kind == "seg" and len(edges) and edges[0] < args.pillar_size * 0.6:
-                continue  # 面不完整，中心不可靠
-            xy_span = max(cp[:, 0].ptp(), cp[:, 1].ptp())
-            candidates.append((center, xy_span, vspan, kind))
+            candidates.append((center, measure, vspan, shape))
 
         if not candidates:
             state["consec"] = 0
@@ -267,25 +326,26 @@ def main():
             rospy.logwarn("[circle] 检测到 %d 个柱体候选，取离飞机最近的一个；"
                           "如非目标柱请人工核对。", len(candidates))
             state["multi_warned"] = True
-        center, xy_span, vspan, kind = candidates[0]
+        center, measure, vspan, shape = candidates[0]
         state["centers"].append((float(center[0]), float(center[1])))
         state["consec"] += 1
-        state["last_span"] = xy_span
+        state["last_span"] = measure
         state["last_height"] = vspan
         state["last_ncl"] = len(candidates)
+        state["last_shape"] = shape
 
     rospy.Subscriber(args.pose_topic, PoseStamped, pose_cb, queue_size=5)
     rospy.Subscriber(args.cloud_topic, CustomMsg, cloud_cb, queue_size=2)
 
-    rospy.loginfo("[circle] 等待 %s 连续 %d 帧有效方柱检测（超时 %.0f s，柱边长 %.2f m）...",
-                  args.cloud_topic, args.min_frames, args.timeout, args.pillar_size)
+    rospy.loginfo("[circle] 等待 %s 连续 %d 帧有效柱体检测（超时 %.0f s，形状=%s，方柱边长 %.2f m）...",
+                  args.cloud_topic, args.min_frames, args.timeout, args.shape, args.pillar_size)
     deadline = rospy.Time.now() + rospy.Duration(args.timeout)
     rate = rospy.Rate(20)
     while not rospy.is_shutdown():
         if state["consec"] >= args.min_frames:
             break
         if rospy.Time.now() > deadline:
-            print("RADAR_PILLAR FAIL 超时：%.0f s 内未获得连续 %d 帧有效方柱检测"
+            print("RADAR_PILLAR FAIL 超时：%.0f s 内未获得连续 %d 帧有效柱体检测"
                   "（检查 Livox 点云/位姿是否正常、柱体是否在视野与 ROI 内）。"
                   % (args.timeout, args.min_frames))
             return 1
@@ -320,13 +380,15 @@ def main():
               % (dist, args.min_dist, args.max_dist))
         return 1
 
-    rospy.loginfo("[circle] 柱心=(%.3f, %.3f)  飞机=(%.3f, %.3f)", cx, cy, px, py)
+    shape_cn = {"cyl": "圆柱", "sq": "方柱"}.get(state["last_shape"], state["last_shape"])
+    rospy.loginfo("[circle] 柱心=(%.3f, %.3f)  飞机=(%.3f, %.3f)  形状=%s", cx, cy, px, py, shape_cn)
     rospy.loginfo("[circle] takeoff_dist=%.3f m  dir_deg=%.2f deg  "
-                  "(柱体 XY 跨度≈%.2f m 竖直跨度≈%.2f m, 候选数=%d)",
+                  "(半径/跨度≈%.2f m 竖直跨度≈%.2f m, 候选数=%d)",
                   dist, dir_deg, state["last_span"], state["last_height"], state["last_ncl"])
     print("RADAR_PILLAR OK dir_deg=%.3f takeoff_dist=%.3f cx=%.3f cy=%.3f "
-          "span=%.3f height=%.3f ncl=%d"
-          % (dir_deg, dist, cx, cy, state["last_span"], state["last_height"], state["last_ncl"]))
+          "shape=%s measure=%.3f height=%.3f ncl=%d"
+          % (dir_deg, dist, cx, cy, state["last_shape"],
+             state["last_span"], state["last_height"], state["last_ncl"]))
     return 0
 
 

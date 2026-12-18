@@ -150,10 +150,11 @@ tmux 操作：
 
 #### 雷达自动测柱心（PILLAR_SOURCE=radar）
 
-现场柱心的**方向角 `DIR_DEG` 和距离 `TAKEOFF_DIST` 不固定**时，可让雷达在起飞前自动测出，不必手填/标定。预检脚本 `scripts/radar_pillar.py` **直接读 Livox 原始点云** `/livox/lidar`（`livox_ros_driver2/CustomMsg`，`laser_livox` 系）与 `/mavros/local_position/pose`（map 系），把点变换到 map 系、滤除地面/杂波、聚类出竖直柱体，再按**可见面 + 已知方柱尺寸**重建柱心（不依赖 task-5 的圆拟合感知——圆拟合对方柱正对视图会退化成线段、给出可见面中心而非柱心，故不适用）：
+现场柱心的**方向角 `DIR_DEG` 和距离 `TAKEOFF_DIST` 不固定**时，可让雷达在起飞前自动测出，不必手填/标定。预检脚本 `scripts/radar_pillar.py` **直接读 Livox 原始点云** `/livox/lidar`（`livox_ros_driver2/CustomMsg`，`laser_livox` 系）与 `/mavros/local_position/pose`（map 系），把点变换到 map 系、滤除地面/杂波、聚类出竖直柱体，再**自动区分方柱/圆柱**并重建柱心（不依赖 task-5 感知节点）。形状由 `PILLAR_SHAPE` 控制：`auto`（默认，自动区分）/`square`/`cylinder`。
 
-- 方柱横截面是边长 `S`（`PILLAR_SIZE`，默认 0.6 m）的正方形，从外部最多看到 3 个面，XY 凸包分别为线段（1 面）/三角形（2 面，含一条 `S√2` 封口对角边）/完整正方形（3 面）；脚本按凸包最长边是否为对角边区分情形，重建出柱心。
-- 该几何法在 **24 个方位角 × 6 组随机合成点云**上验证，柱心误差 < 0.001 m（正对、转角、三面均适用）。
+- **圆柱**：侧面回波在 XY 共圆，用 Kasa 圆拟合，圆心即轴线中心（圆拟合对圆柱天然适用）。
+- **方柱**：横截面是边长 `S`（`PILLAR_SIZE`，默认 0.6 m）的正方形，从外部最多看到 3 个面，XY 凸包分别为线段（1 面）/三角形（2 面，含一条 `S√2` 封口对角边）/完整正方形（3 面）；脚本按凸包最长边是否为对角边区分情形，重建出柱心。**方柱不能用圆拟合**——正对视图退化成线段（拟合秩亏），转角/三面拟合圆心偏向可见面（偏约 0.3 m，有撞柱风险），故必须用几何法。
+- **auto 判据**：圆拟合成功且 median 径向误差 ≤ `--circle-err-thresh`（默认 0.025 m）、半径在 `[--min-radius, --max-radius]`（默认 0.05～1.0 m）→ 判为圆柱用圆心；否则按方柱几何法。离线验证（合成光线投射、多方位角）：圆柱圆拟合误差≈0、方柱几何法误差 < 0.001 m，两类区分清晰。
 
 得到柱心 `(cx, cy)` 后，用飞机当前位姿计算（与节点 `cx = hx - takeoff_dist*cos(dir)` 一致），覆盖 `DIR_DEG`/`TAKEOFF_DIST` 再启动任务：
 
@@ -164,19 +165,20 @@ dir_deg      = atan2(pose.y - cy, pose.x - cx)   # 柱心 → 起飞点
 
 启用条件与步骤：
 
-1. 实机 Livox 驱动发布 `/livox/lidar`，MAVROS 发布 `/mavros/local_position/pose`（map 系）；运行环境有 `numpy` 与 `livox_ros_driver2` 消息。若 livox 消息包与本包不在同一工作空间，在 `config/real_flight.env` 设 `EXTRA_WS_SETUP=<livox工作空间>/devel/setup.bash`（脚本会在窗格里额外 source 它）。**无需 task-5 的 perception_pointcloud/mission_msgs。**
-2. 在 `config/real_flight.env` 设 `PILLAR_SOURCE=radar`，并按实际方柱确认 `PILLAR_SIZE`（横截面边长）。
-3. 正常 `./shell/circle.sh`。预检运行 `radar_pillar.py`，等待连续 `RADAR_MIN_FRAMES` 帧有效检测（超时 `RADAR_TIMEOUT_S`）→ 打印测得的柱心、`dir_deg`、`takeoff_dist` → 之后仍是输入 `1` + Enter 起飞。
+1. 实机 Livox 驱动发布 `/livox/lidar`，MAVROS 发布 `/mavros/local_position/pose`（map 系）；运行环境有 `numpy` 与 `livox_ros_driver2` 消息。若 livox 消息包与本包不在同一工作空间，在 `config/real_flight.env` 设 `EXTRA_WS_SETUP=<livox工作空间>/devel/setup.bash`（脚本会在窗格里额外 source 它，并按窗格 shell 自动选 setup.zsh/bash）。**无需 task-5 的 perception_pointcloud/mission_msgs。**
+2. 在 `config/real_flight.env` 设 `PILLAR_SOURCE=radar`；`PILLAR_SHAPE` 默认 `auto` 即可（已知形状可显式设 `square`/`cylinder`）；方柱按实际确认 `PILLAR_SIZE`（横截面边长）。
+3. 正常 `./shell/circle.sh`。预检运行 `radar_pillar.py`，等待连续 `RADAR_MIN_FRAMES` 帧有效检测（超时 `RADAR_TIMEOUT_S`）→ 打印测得的柱心、形状、`dir_deg`、`takeoff_dist` → 之后仍是输入 `1` + Enter 起飞。
 
-安全约束：雷达无有效检测、距离超出 `[RADAR_MIN_DIST, RADAR_MAX_DIST]`、位姿过期或坐标系非 map 时，预检失败、**不启动任务**；检测到多个柱体候选时取最近一个并告警（脚本 `--require-single` 可改为直接失败）；凸包尺寸与 `PILLAR_SIZE` 不符的杂波会被剔除。假设目标方柱完整在视野内（1～3 m 距离、360° 雷达满足）。**实机首次仍建议核对打印的柱心是否合理。** `manual` 模式（默认）行为完全不变。
+安全约束：雷达无有效检测、距离超出 `[RADAR_MIN_DIST, RADAR_MAX_DIST]`、位姿过期或坐标系非 map 时，预检失败、**不启动任务**；检测到多个柱体候选时取最近一个并告警（脚本 `--require-single` 可改为直接失败）；方柱凸包尺寸与 `PILLAR_SIZE` 不符、圆柱半径越界的杂波会被剔除。假设目标柱体完整在视野内（1～3 m 距离、360° 雷达满足）。**实机首次仍建议核对打印的柱心与形状是否合理。** `manual` 模式（默认）行为完全不变。
 
 仿真里验证 radar 链路（无需真实雷达）：
 
 ```bash
 # 终端 1：正常起 SITL（bash shell/run_sitl_gui.sh）
-# 终端 2：source 含 livox_ros_driver2 的工作空间后，合成方柱点云
+# 终端 2：source 含 livox_ros_driver2 的工作空间后，合成柱体点云
 source ~/airhust_ws/devel/setup.bash --extend
-python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0
+python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0                 # 方柱
+# 或圆柱：python3 scripts/mock_radar_pillar.py --shape cyl --radius 0.3 --pillar-x -1.2
 # 终端 3：sim_gui.env 设 PILLAR_SOURCE=radar、EXTRA_WS_SETUP=~/airhust_ws/devel/setup.bash 后
 ./shell/circle.sh sim
 ```
