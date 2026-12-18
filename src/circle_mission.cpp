@@ -30,6 +30,7 @@
 #include <cmath>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include <poll.h>
 #include <termios.h>
@@ -167,6 +168,7 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   bool csv_open = false;
   double last_csv_t = -1.0;
+  std::vector<double> lap_times;  // 每圈实测用时（相邻完成整圈时刻之差）
 
   // OFFBOARD 后的起飞确认：非阻塞读取任务窗格 stdin，输入 1+Enter 才起飞。
   std::string confirm_buf;
@@ -207,6 +209,27 @@ int main(int argc, char** argv) {
     aby = g_pos.y;
     abz = std::max(0.05, (double)g_pos.z);
     phase = ABORT;
+  };
+
+  auto printMissionSummary = [&]() {
+    ROS_INFO("[circle] ==================== MISSION SUMMARY ====================");
+    double lap_sum = 0.0;
+    for (std::size_t i = 0; i < lap_times.size(); ++i) {
+      lap_sum += lap_times[i];
+      ROS_INFO("[circle] LAP %zu: %.2f s   (cumulative %.2f s)",
+               i + 1, lap_times[i], lap_sum);
+    }
+    if (lap_times.empty()) {
+      ROS_INFO("[circle] LAP times: (none completed)");
+    } else {
+      ROS_INFO("[circle] %zu laps recorded; sum of lap times = %.2f s",
+               lap_times.size(), lap_sum);
+    }
+    if (!t_liftoff.isZero() && !t_touchdown.isZero()) {
+      ROS_INFO("[circle] touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = %.2f s",
+               (t_touchdown - t_liftoff).toSec());
+    }
+    ROS_INFO("[circle] ========================================================");
   };
 
   ros::Rate rate(rate_hz);
@@ -450,8 +473,10 @@ int main(int argc, char** argv) {
         if (lap_int > last_lap_print) {
           last_lap_print = lap_int;
           const double elapsed = (now - t0).toSec();
+          const double lap_time = elapsed - prev_lap_elapsed;
+          lap_times.push_back(lap_time);
           ROS_INFO("[circle] LAP %d done  lap_time=%.2f s  elapsed=%.2f s  err=%.2f m",
-                   lap_int, elapsed - prev_lap_elapsed, elapsed, err);
+                   lap_int, lap_time, elapsed, err);
           prev_lap_elapsed = elapsed;
         }
 
@@ -484,8 +509,7 @@ int main(int argc, char** argv) {
         if (!g_fcu.armed || g_pos.z < 0.05) {
           t_touchdown = now;
           if (t_liftoff.isZero()) t_liftoff = t_touchdown;
-          ROS_INFO("[circle] touchdown. TOTAL mission time (liftoff->touchdown) = %.2f s",
-                   (t_touchdown - t_liftoff).toSec());
+          printMissionSummary();
           phase = DONE;
           break;
         }
@@ -515,8 +539,8 @@ int main(int argc, char** argv) {
           if (!g_fcu.armed || g_pos.z < 0.05) {
             t_touchdown = now;
             if (t_liftoff.isZero()) t_liftoff = t_touchdown;
-            ROS_INFO("[circle] landed after abort. TOTAL = %.2f s",
-                     (t_touchdown - t_liftoff).toSec());
+            ROS_INFO("[circle] landed after abort.");
+            printMissionSummary();
             phase = DONE;
           }
         } else {

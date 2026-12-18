@@ -295,37 +295,51 @@ wait_for_pose() {
 }
 
 pane_state_monitor() {
-  local state
+  local state line
   echo "[circle] 状态监控窗格（复用已有 ROS master/MAVROS）..."
+  # 原地刷新：不清屏、不重绘整屏，避免每秒闪一下；只覆盖固定区域的各行。
+  printf '\033[?25l'
+  trap 'printf "\033[?25h"' EXIT
+  trap 'exit 0' INT TERM HUP
   while true; do
-    clear
-    echo "========== 仿真状态 /mavros/state  $(date '+%H:%M:%S') =========="
     state="$(fetch_state)"
+    printf '\033[H'
+    printf '========== 仿真状态 /mavros/state  %s ==========\033[K\n' "$(date '+%H:%M:%S')"
     if [ -n "$state" ]; then
-      printf '%s\n' "$state" | sed 's/^/  /'
+      while IFS= read -r line; do
+        printf '  %s\033[K\n' "$line"
+      done <<< "$state"
     else
-      echo "  等待 /mavros/state ...（roscore/MAVROS 由终端 1 的仿真提供）"
+      printf '  等待 /mavros/state ...（roscore/MAVROS 由终端 1 的仿真提供）\033[K\n'
     fi
-    echo
-    echo "本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话"
+    printf '\033[K\n'
+    printf '本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话\033[K\n'
+    printf '\033[J'
     sleep 1
   done
 }
 
 pane_pose_monitor() {
-  local pose
+  local pose line
   echo "[circle] 位置监控窗格（复用已有 ROS master/MAVROS）..."
+  # 原地刷新：不清屏、不重绘整屏，避免每秒闪一下；只覆盖固定区域的各行。
+  printf '\033[?25l'
+  trap 'printf "\033[?25h"' EXIT
+  trap 'exit 0' INT TERM HUP
   while true; do
-    clear
-    echo "========== 本地位置 /mavros/local_position/pose  $(date '+%H:%M:%S') =========="
     pose="$(fetch_pose)"
+    printf '\033[H'
+    printf '========== 本地位置 /mavros/local_position/pose  %s ==========\033[K\n' "$(date '+%H:%M:%S')"
     if [ -n "$pose" ]; then
-      printf '%s\n' "$pose" | sed 's/^/  /'
+      while IFS= read -r line; do
+        printf '  %s\033[K\n' "$line"
+      done <<< "$pose"
     else
-      echo "  等待 /mavros/local_position/pose ..."
+      printf '  等待 /mavros/local_position/pose ...\033[K\n'
     fi
-    echo
-    echo "本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话"
+    printf '\033[K\n'
+    printf '本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话\033[K\n'
+    printf '\033[J'
     sleep 1
   done
 }

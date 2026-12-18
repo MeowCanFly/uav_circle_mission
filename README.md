@@ -123,7 +123,7 @@ nano config/real_flight.env
 
 启动前检查（Pane 2）会依次：等待 `/mavros/state connected: True` → 检查飞控已上锁 → 等待 `/mavros/local_position/pose` → 用 `rosparam load` 导入 `MISSION_CONFIG` 指向的 YAML（并打印 `laps`/`lap_period`） → 按 `SET_PX4_PARAMS` 决定是否运行 `scripts/set_px4_params.sh` → 打印 CSV 路径 → 启动任务节点。任何一步不满足都不会启动任务节点；`SET_PX4_PARAMS=0` 可跳过改飞控参数。
 
-任务启动后，Pane 2 每秒额外打印一次 `[circle] mission time = xx.xx s`：计时从检测到起飞（`liftoff`）开始，到触地（`touchdown`）停止，随后打印 `touchdown. TOTAL mission time ...` 总时长。
+任务启动后，Pane 2 每秒额外打印一次 `[circle] mission time = xx.xx s`：计时从检测到起飞（`liftoff`）开始，到触地（`touchdown`）停止。触地后打印 `MISSION SUMMARY`，先列出每一圈的 `LAP k: xx.xx s`（含累计时间），最后打印 `touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = xx.xx s` 总时长。
 
 **实机调整圈数/每圈周期（rosparam）**：编辑 `config/circle_mission.yaml` 里的 `laps` 和 `lap_period`，下次运行 `./shell/circle.sh` 时 Pane 2 会用 `rosparam load` 导入；也可以手动导入/查看：
 
@@ -183,10 +183,16 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值>
 ...
 [circle] LAP 10 done  lap_time=4.00 s  elapsed=40.80 s  err=0.36 m
 [circle] 10 full laps completed -> AUTO.LAND
-[circle] touchdown. TOTAL mission time (liftoff->touchdown) = 46.22 s
+[circle] ==================== MISSION SUMMARY ====================
+[circle] LAP 1: 4.76 s   (cumulative 4.76 s)
+...
+[circle] LAP 10: 4.00 s   (cumulative 40.80 s)
+[circle] 10 laps recorded; sum of lap times = 40.80 s
+[circle] touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = 46.22 s
+[circle] ========================================================
 ```
 
-计时口径：`liftoff → touchdown`，与比赛计分一致；绕圈只是其中 10×`lap_time`。
+计时口径：`liftoff → touchdown`，与比赛计分一致；绕圈只是其中 10×`lap_time`，总时长已包含起飞爬升、绕圈和降落过程。
 
 ### 方式 D：先在虚拟机仿真（PX4 SITL + Gazebo Classic + MAVROS）
 
@@ -266,7 +272,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 
 - 日志依次出现：`arming requested` → `OFFBOARD requested` → `OFFBOARD + armed, takeoff to ...` → `liftoff detected` → `circle start`。刚启动 SITL 的几秒内解锁可能被拒，节点会每秒重试，属正常。
 - 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period=4.0` 时首圈因起步平滑约 4.6～4.8 s，后续应在 3.9～4.1 s，`err` 应控制在 0.45 m 保护阈值内并留有余量（本次 VM 实测约 0.32～0.44 m）。
-- 结束：`10 full laps completed -> AUTO.LAND` → `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s。
+- 结束：`10 full laps completed -> AUTO.LAND` → 触地后 `MISSION SUMMARY` 列出各圈用时 → `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s（`liftoff→touchdown`，包含飞行和降落）。
 - 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
 - 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
 
@@ -291,7 +297,7 @@ cd ~/circle_ws/src/uav_circle_mission
 ```
 
 - 复用终端 1 已有的 roscore 和 MAVROS，**不会重复起仿真**。
-- tmux 会话/窗口仍为 `ros_session` / `main_nodes`，`tiled` 三窗格：Pane 0 `/mavros/state` 状态监控，Pane 1 位置监控，Pane 2 自动预检并启动任务；节点进入 OFFBOARD 后在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 则自动起飞）。
+- tmux 会话/窗口仍为 `ros_session` / `main_nodes`，`tiled` 三窗格：Pane 0 `/mavros/state` 状态监控，Pane 1 位置监控，Pane 2 自动预检并启动任务；节点进入 OFFBOARD 后在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 则自动起飞）。Pane 0/1 每秒原地刷新，不清屏，所以打印内容保持在原位，不会整屏闪烁。
 - 默认读取 `config/sim_gui.env`；圈数和周期在 `config/circle_mission.yaml`（默认 `laps=10`、`lap_period=4.0`），仿真启动时同样会 `rosparam load` 导入。需要低速验证时可在 YAML 中改，或复制 YAML 并把 `MISSION_CONFIG` 指向它，再 `./shell/circle.sh stop` 后重新执行 `./shell/circle.sh sim`。
 - 仿真中不要再手动运行 `circle_mission_full.launch`（会重复起 MAVROS），也不要用实机模式 `./shell/circle.sh`（会重复起 roscore/MAVROS）。
 - 只检查配置和窗格命令：`./shell/circle.sh sim --dry-run`。
@@ -385,8 +391,8 @@ T_min = 2π · sqrt(R / a_max)
 - **launch 默认值**：`circle_mission_full.launch` 默认 `circle_radius` 从 0.85 修正为 1.30，与配置文件一致。
 - **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
 - **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / 飞控、雷达和定位（默认 `fly_demo utils.launch`，与 `square.sh` 相同）/ 任务预检，`tiled` 排列；脚本会自动预检并启动任务节点，节点自动解锁并切 OFFBOARD 后，在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 可直接起飞）；支持可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 10 圈（4.0 s/圈，自动解锁/OFFBOARD，退出码 0）。
-- **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS。
-- **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计并保留原有 `touchdown. TOTAL mission time ...` 总时长；计时由起飞开始、降落结束。
+- **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS；上方状态/位置窗格采用不清屏的原地刷新，避免闪烁。
+- **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计；结束时打印 `MISSION SUMMARY`，逐一列出每圈用时，并打印包含飞行和降落的 `touchdown. TOTAL mission time ...` 总时长。
 - **参数通过 YAML/rosparam 调整**：圈数 `laps` 和每圈周期 `lap_period` 写入 `config/circle_mission.yaml`（默认 10 圈、4.0 s/圈），C++ 默认周期同步为 4.0 s；`circle.sh` 预检用 `rosparam load` 导入 YAML，`circle_mission.launch` 不再用 launch arg 覆盖这两项，`real_flight.env`/`sim_gui.env` 也不再保存这两个值。实机飞完一次后编辑 YAML 或手动 `rosparam load`/`rosparam set` 即可，无需重新编译。
 
 仿真记录（VM：Ubuntu 20.04 + ROS Noetic + MAVROS 1.20.1 + PX4 v1.13.0-beta1-1259 + Gazebo Classic，iris）：
