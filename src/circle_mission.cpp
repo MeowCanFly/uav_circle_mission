@@ -224,6 +224,13 @@ int main(int argc, char** argv) {
     } else {
       ROS_INFO("[circle] %zu laps recorded; sum of lap times = %.2f s",
                lap_times.size(), lap_sum);
+      ROS_INFO("[circle] AVERAGE lap time = %.2f s  (%zu laps)",
+               lap_sum / static_cast<double>(lap_times.size()), lap_times.size());
+      if (lap_times.size() > 1) {
+        ROS_INFO("[circle] AVERAGE lap time excluding first ramp lap = %.2f s  (%zu laps)",
+                 (lap_sum - lap_times[0]) / static_cast<double>(lap_times.size() - 1),
+                 lap_times.size() - 1);
+      }
     }
     if (!t_liftoff.isZero() && !t_touchdown.isZero()) {
       ROS_INFO("[circle] touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = %.2f s",
