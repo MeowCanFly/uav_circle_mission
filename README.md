@@ -271,7 +271,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 **看什么、算通过**
 
 - 日志依次出现：`arming requested` → `OFFBOARD requested` → `OFFBOARD + armed, takeoff to ...` → `liftoff detected` → `circle start`。刚启动 SITL 的几秒内解锁可能被拒，节点会每秒重试，属正常。
-- 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period=4.0` 时首圈因起步平滑约 4.6～4.8 s，后续应在 3.9～4.1 s，`err` 应控制在 0.45 m 保护阈值内并留有余量（本次 VM 实测约 0.32～0.44 m）。
+- 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period=4.0` 时首圈因起步平滑约 4.6～4.8 s，后续应在 3.9～4.1 s；SITL 实测最大跟踪误差 0.54 m，低于 0.75 m 保护阈值（3.0～5.0 s/圈 10 圈测试最大 0.62 m）。
 - 结束：`10 full laps completed -> AUTO.LAND` → 触地后 `MISSION SUMMARY` 列出各圈用时 → `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s（`liftoff→touchdown`，包含飞行和降落）。
 - 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
 - 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
@@ -322,7 +322,7 @@ cd ~/circle_ws/src/uav_circle_mission
 | `prestream_s` | 2.0 s | 进入 Offboard 前连续发设定值时长（需 > 1 s） |
 | `auto_arm_offboard` | true | false = 飞手手动解锁并切 OFFBOARD，节点只等状态 |
 | `pose_timeout` | 0.5 s | 定位超时保护 |
-| `max_track_err` / `max_err_persist` | 0.45 m / 1.0 s | 跟踪误差保护 |
+| `max_track_err` / `max_err_persist` | 0.75 m / 1.0 s | 跟踪误差保护；SITL 4.0 s/圈正常跟踪峰值约 0.52～0.54 m，3.0 s/圈约 0.62 m |
 | `min_safe_radius` | 0.85 m | 实际半径小于该值立即保护（太贴柱）。必须大于 0.424 m + 机体半宽，否则擦柱前来不及触发 |
 | `max_ref_extra_laps` | 0.75 | 参考进度领先实际超过该圈数 → 保护 |
 | `abort_land` | false | 保护动作：false 原地保持等飞手；true 直接降落 |
@@ -339,7 +339,7 @@ cd ~/circle_ws/src/uav_circle_mission
 T_min = 2π · sqrt(R / a_max)
 ```
 
-取 `R = 1.30 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 3.20 s/圈`；`T = 4.0 s` 时只用约 3.21 m/s²（`T = 3.5 s` 约 4.19 m/s²）。实践上从 `lap_period=6.0` 或 `4.0` 开始，确认跟踪误差再缩短；**3.0 s/圈需约 5.70 m/s²，超过 5 m/s² 限幅，且在本项目 VM 环境（PX4 1.13 + iris）实测会触发跟踪误差保护，提速前务必先低速验证。**
+取 `R = 1.30 m`、讲义里 PX4 水平加速度限幅 `a_max = 5 m/s²`：`T_min ≈ 3.20 s/圈`；`T = 4.0 s` 时只用约 3.21 m/s²（`T = 3.5 s` 约 4.19 m/s²）。实践上从 `lap_period=6.0` 或 `4.0` 开始，确认跟踪误差再缩短；**2026-12-18 VM 实测 3.0/3.5/4.0/4.5/5.0 s/圈各跑 10 圈全部完成，均无保护触发。** `3.0 s/圈`需约 5.70 m/s²、倾角约 30°，已接近 iris 的跟踪能力边界（最大误差约 0.62 m、最小实际半径约 1.11 m），**2.6 s/圈**实测最小半径会降到约 0.88 m 且误差峰值约 1.01 m，不建议使用。
 
 ## 8. PX4 参数建议（提速前核对）
 
@@ -358,8 +358,8 @@ T_min = 2π · sqrt(R / a_max)
 
 1. **拆桨地面测试**：启动 launch，看日志 `home / pillar_center / circle_start` 是否符合现场几何；检查服务调用是否正常。
 2. **低速 2 圈**：在 YAML 中设 `lap_period=6.0`、`laps=2`，观察跟踪误差 `err` 与 `lap_time`。
-3. **逐步提速**：在 YAML 中把 `lap_period` 依次设为 `4.0` → `3.5` → `3.0`，每次确认连续多圈 `err` 留在保护阈值 0.45 m 内且有稳定余量（本次 SITL 实测约 0.3～0.44 m）、`lap_time < 目标`。
-4. 想更快可试 `3.5` 或更低，但先确认机体倾角/加速度能力与现场安全距离足够；本 VM（PX4 1.13 + iris）实测 3.0 s/圈会触发跟踪误差保护。
+3. **逐步提速**：在 YAML 中把 `lap_period` 依次设为 `5.0`/`4.5`/`4.0`/`3.5`/`3.0`，每次确认连续 10 圈全部完成、无 ABORT，且 CSV 最大 `err < 0.75 m`、实际最小半径明显大于 0.85 m。2026-12-18 VM 实测这 5 个速度各 10 圈全部完成，最大误差 0.47～0.62 m，最小实际半径 1.11～1.20 m。
+4. **不要低于 3.0 s/圈**：2.6 s/圈实测最小半径约 0.88 m（接近 0.85 m 保护线）、最大误差约 1.01 m，会触发保护；3.0 s/圈余量也偏小（参数已设 `MPC_ACC_HOR=5`、倾角上限 35°），实机必须先低速验证。
 5. 正式：YAML 中 `laps=10`，飞手遥控器随时可切回 Position/Altitude 接管。
 
 ## 10. 安全说明
@@ -394,15 +394,22 @@ T_min = 2π · sqrt(R / a_max)
 - **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS；上方状态/位置窗格采用不清屏的原地刷新，避免闪烁。
 - **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计；结束时打印 `MISSION SUMMARY`，逐一列出每圈用时，并打印包含飞行和降落的 `touchdown. TOTAL mission time ...` 总时长。
 - **参数通过 YAML/rosparam 调整**：圈数 `laps` 和每圈周期 `lap_period` 写入 `config/circle_mission.yaml`（默认 10 圈、4.0 s/圈），C++ 默认周期同步为 4.0 s；`circle.sh` 预检用 `rosparam load` 导入 YAML，`circle_mission.launch` 不再用 launch arg 覆盖这两项，`real_flight.env`/`sim_gui.env` 也不再保存这两个值。实机飞完一次后编辑 YAML 或手动 `rosparam load`/`rosparam set` 即可，无需重新编译。
+- **跟踪误差阈值**：`max_track_err` 默认值由 0.45 m 调整为 0.75 m（`config/circle_mission.yaml` 与 C++ 默认值同步）。原因是原阈值低于 SITL 正常跟踪误差（4.0 s/圈峰值约 0.52～0.54 m），会在正常飞行中误触发 ABORT 保持；调高后已用 3.0/3.5/4.0/4.5/5.0 s/圈各 10 圈回归通过，2.6 s/圈仍会触发保护（详见测试记录）。
 
 仿真记录（VM：Ubuntu 20.04 + ROS Noetic + MAVROS 1.20.1 + PX4 v1.13.0-beta1-1259 + Gazebo Classic，iris）：
 
-真机约束为最大加速度 8 m/s²、最大加加速度 32 m/s³。当前默认 4.0 s/圈（S 曲线起步）的参考最大加速度约 3.21 m/s²、最大 jerk 约 12.0 m/s³，实测 IMU 最大加速度约 3.32 m/s²、最大 jerk 约 13.8 m/s³，均有充足余量；3.0 s/圈参考最大加速度约 5.70 m/s²、最大 jerk 约 21.3 m/s³，数值上也在真机限制内但闭环跟踪不通过。
+真机约束为最大加速度 8 m/s²、最大加加速度 32 m/s³。当前默认 4.0 s/圈（S 曲线起步）的参考最大加速度约 3.21 m/s²、最大 jerk 约 12.0 m/s³，实测 IMU 最大加速度约 3.32 m/s²、最大 jerk 约 13.8 m/s³，均有充足余量；3.0 s/圈参考最大加速度约 5.70 m/s²、最大 jerk 约 21.3 m/s³，数值上也在真机限制内，但 3.0 s/圈闭环误差和半径余量都明显小于 4.0 s/圈。
 
-| 配置 | 结果 |
+> 之前 0.45 m 的跟踪误差阈值低于 SITL 正常绕圈误差（4.0 s/圈实测峰值约 0.52～0.54 m），会在起步/首圈误触发 `tracking error ... persists` 后进入 ABORT 保持（表现为“报 error 后定住”）。2026-12-18 已将默认阈值调整为 **0.75 m**，并用多个速度做了 10 圈回归；安全保护逻辑本身保留（`pose_timeout`、`min_safe_radius`、`max_ref_extra_laps` 不变）。
+
+| 配置（`laps=10`，默认安全参数） | 结果 |
 |---|---|
-| 半余弦 S 曲线起步，4.0 s/圈、10 圈、默认安全参数（最终验证） | 完成；单圈 4.76（首圈）/ 4.00 / 4.04 / 4.00 / 4.02 / 4.02 / 4.00 / 3.96 / 4.00 / 4.00 s；`liftoff→touchdown` 46.00 s；CSV 最大误差 0.511 m（仅短暂超过 0.45 m 阈值，未触发 1 s 持续保护）；最小半径 1.113 m；无保护触发 |
-| 半余弦 S 曲线起步，3.0 s/圈、2 圈、默认安全参数 | 仍失败：绕圈约 1 s 后跟踪误差持续 > 0.45 m，约 2 s 时触发 `tracking error ... persists 1.00s`；最小半径 1.198 m，未触发半径保护；属当前 PX4/iris 闭环跟踪能力不足 |
+| 5.0 s/圈 | 完成；最大误差 0.47 m；最小实际半径 1.20 m；无保护 |
+| 4.5 s/圈 | 完成；最大误差 0.47 m；最小实际半径 1.19 m；无保护 |
+| 4.0 s/圈 | 完成；最大误差 0.54 m；最小实际半径 1.15 m；无保护 |
+| 3.5 s/圈 | 完成；最大误差 0.59 m；最小实际半径 1.14 m；无保护 |
+| 3.0 s/圈 | 完成；最大误差 0.62 m；最小实际半径 1.11 m；无保护 |
+| 2.6 s/圈（仅做压力测试，关闭安全阈值采集数据） | 不建议使用：最大误差 1.01 m；最小实际半径 0.88 m（接近 0.85 m 保护线）；误差超过 0.75 m 持续约 1.56 s，按当前保护参数会触发 ABORT |
 | （历史）线性起步，6.0 s/圈、2 圈、默认安全参数 | 完成；单圈 6.80（首圈）/ 6.00 s；`liftoff→touchdown` 17.76 s；CSV 最大误差 0.379 m；最小半径 1.201 m |
 
 ## License

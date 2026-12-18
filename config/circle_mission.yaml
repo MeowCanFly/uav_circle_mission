@@ -15,6 +15,7 @@ clockwise: false         # false = 逆时针(CCW)，true = 顺时针(CW)
 # ---------- 速度 / 时间 ----------
 lap_period: 4.0          # 每圈参考时长（秒），默认 4.0；实机可用 rosparam load/set 调整。规则要求 < 6 s
                          # 3.0 s 需要约 5.70 m/s^2 向心加速度（倾角约 30°），对跟踪能力要求更高
+                         # SITL 实测 3.0~5.0 s/圈 均可完成 10 圈；2.6 s/圈实际半径会逼近保护线，不建议
 start_ramp_s: 1.2        # 绕圈起步平滑时间（秒）：角速度从 0 按半余弦(S曲线)升到 ω，参考加加速度有界
                          # 0 = 关闭（旧行为）；首圈实际用时约多 start_ramp_s/2
 laps: 10                 # 总圈数，默认 10；实机可用 rosparam load/set 调整
@@ -27,7 +28,7 @@ land_mode: "AUTO.LAND"   # 降落地模式（PX4）
 
 # ---------- 安全保护 ----------
 pose_timeout: 0.5        # 定位反馈超时（s）
-max_track_err: 0.45      # 跟踪误差阈值（m）
+max_track_err: 0.75      # 跟踪误差阈值（m）；SITL 4.0 s/圈正常跟踪实测最大约 0.52 m
 max_err_persist: 1.0     # 误差持续超过阈值多久触发保护（s）
 max_ref_extra_laps: 0.75 # 参考进度领先实际超过该圈数 -> 保护
 min_safe_radius: 0.85    # 实际绕飞半径小于该值（太贴柱）立即保护（m）

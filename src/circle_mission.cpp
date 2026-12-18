@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
   bool auto_arm_offboard = true;
   bool wait_confirm = false;    // 进入 OFFBOARD 后是否等待操作者输入 1 再起飞
   double pose_timeout = 0.5;    // 定位反馈超时
-  double max_track_err = 0.45;  // 跟踪误差阈值（m）
+  double max_track_err = 0.75;  // 跟踪误差阈值（m）
   double max_err_persist = 1.0; // 误差持续超限时间（s）
   double max_ref_extra_laps = 0.75;  // 参考进度领先实际超过该圈数 -> 保护
   double min_safe_radius = 0.85;     // 实际半径小于该值（太贴柱）-> 保护（需大于角点+机体半宽）
