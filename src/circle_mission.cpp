@@ -291,7 +291,8 @@ int main(int argc, char** argv) {
           if (wait_confirm) {
             // 丢弃提示前误触/预输入的内容，必须看到提示后再输入 1，避免意外立即起飞。
             ::tcflush(STDIN_FILENO, TCIFLUSH);
-            ROS_INFO("[circle] >>> OFFBOARD ready; holding on ground. Type 1 + Enter to take off (other input cancels) <<<");
+            ROS_INFO("[circle] >>> OFFBOARD ready; holding on ground. <<<");
+            ROS_INFO("[circle] >>> Type 1 to take off <<<");
             confirm_choice = 0;
             confirm_buf.clear();
             phase = WAIT_CONFIRM;

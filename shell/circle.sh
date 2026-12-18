@@ -313,7 +313,6 @@ pane_state_monitor() {
       printf '  等待 /mavros/state ...（roscore/MAVROS 由终端 1 的仿真提供）\033[K\n'
     fi
     printf '\033[K\n'
-    printf '本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话\033[K\n'
     printf '\033[J'
     sleep 1
   done
@@ -338,7 +337,6 @@ pane_pose_monitor() {
       printf '  等待 /mavros/local_position/pose ...\033[K\n'
     fi
     printf '\033[K\n'
-    printf '本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话\033[K\n'
     printf '\033[J'
     sleep 1
   done

@@ -119,7 +119,7 @@ nano config/real_flight.env
 - `WAIT_CONFIRM=1`：节点进入 OFFBOARD 后在地面保持，并在 Pane 2 提示；输入 `1` 再按 Enter 才起飞；`WAIT_CONFIRM=0` 时进入 OFFBOARD 后直接起飞；
 - `START_DELAY_S=0`：可选，启动任务节点前的倒计时秒数，默认 0。
 
-实机正常流程：编译后直接 `./shell/circle.sh` → Pane 0 起 roscore，Pane 1 起飞控/雷达/定位，Pane 2 自动预检并启动任务节点 → 节点自动解锁并切 OFFBOARD（地面保持）→ Pane 2 出现 `OFFBOARD ready ... Type 1 + Enter to take off` 提示 → 输入 `1` 并回车 → 起飞、绕圈、降落。无需先手动切模式；如果 `AUTO_ARM_OFFBOARD=false`，则在节点预流后手动切 OFFBOARD 并解锁，再按 `1`。在确认提示处输入其它内容会取消：节点切 `AUTO.LAND` 并请求上锁，等飞控确认 `disarmed` 后才退出。
+实机正常流程：编译后直接 `./shell/circle.sh` → Pane 0 起 roscore，Pane 1 起飞控/雷达/定位，Pane 2 自动预检并启动任务节点 → 节点自动解锁并切 OFFBOARD（地面保持）→ Pane 2 出现两行提示 `OFFBOARD ready; holding on ground.` 和 `Type 1 to take off` → 输入 `1` 并回车 → 起飞、绕圈、降落。无需先手动切模式；如果 `AUTO_ARM_OFFBOARD=false`，则在节点预流后手动切 OFFBOARD 并解锁，再按 `1`。在确认提示处输入其它内容会取消：节点切 `AUTO.LAND` 并请求上锁，等飞控确认 `disarmed` 后才退出。
 
 启动前检查（Pane 2）会依次：等待 `/mavros/state connected: True` → 检查飞控已上锁 → 等待 `/mavros/local_position/pose` → 用 `rosparam load` 导入 `MISSION_CONFIG` 指向的 YAML（并打印 `laps`/`lap_period`） → 按 `SET_PX4_PARAMS` 决定是否运行 `scripts/set_px4_params.sh` → 打印 CSV 路径 → 启动任务节点。任何一步不满足都不会启动任务节点；`SET_PX4_PARAMS=0` 可跳过改飞控参数。
 
