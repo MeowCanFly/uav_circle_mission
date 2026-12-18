@@ -42,6 +42,9 @@ geometry_msgs::Point g_pos;
 ros::Time g_pose_rx;
 bool g_pose_valid = false;
 mavros_msgs::State g_fcu;
+ros::Time g_state_rx;
+bool g_offboard_seen = false;
+bool g_offboard_lost = false;
 using Extended = mavros_msgs::ExtendedState;
 bool g_airborne_seen = false;
 bool g_landed = false;
@@ -64,7 +67,12 @@ static void poseCb(const geometry_msgs::PoseStamped::ConstPtr& msg) {
   g_pose_valid = true;
 }
 
-static void stateCb(const mavros_msgs::State::ConstPtr& msg) { g_fcu = *msg; }
+static void stateCb(const mavros_msgs::State::ConstPtr& msg) {
+  g_fcu = *msg;
+  g_state_rx = ros::Time::now();
+  if (msg->mode == "OFFBOARD") g_offboard_seen = true;
+  else if (g_offboard_seen) g_offboard_lost = true;
+}
 
 int main(int argc, char** argv) {
   ros::init(argc, argv, "circle_mission");
@@ -121,7 +129,7 @@ int main(int argc, char** argv) {
   if (T <= 0 || laps < 1 || H <= 0.13 || rate_hz <= 2 || prestream_s <= 1 ||
       pose_timeout <= 0 || max_track_err <= 0 || max_err_persist <= 0 ||
       max_ref_extra_laps <= 0 || min_safe_radius <= std::hypot(0.3, 0.3) ||
-      R <= min_safe_radius || takeoff_dist <= min_safe_radius || land_mode.empty()) {
+      R <= min_safe_radius || takeoff_dist <= min_safe_radius || land_mode.empty() || land_mode == "OFFBOARD") {
     ROS_FATAL("[circle] invalid mission parameters, check geometry, timing and safety limits");
     return 1;
   }
@@ -136,7 +144,7 @@ int main(int argc, char** argv) {
   auto mode_srv = nh.serviceClient<mavros_msgs::SetMode>("/mavros/set_mode");
   auto arm_srv = nh.serviceClient<mavros_msgs::CommandBool>("/mavros/cmd/arming");
 
-  const double dir = dir_deg * M_PI / 180.0;
+  const double dir = std::remainder(dir_deg, 360.0) * M_PI / 180.0;
   const orbit::Profile profile(T, laps);
   const double omega = profile.omega;        // rad/s
   const double sgn = clockwise ? -1.0 : 1.0;  // 逆时针 +1，顺时针 -1
@@ -195,10 +203,15 @@ int main(int argc, char** argv) {
     last_loop = now;
     const bool pose_ok = g_pose_valid && ((now - g_pose_rx).toSec() <= pose_timeout);
 
+    // MAVROS state is heartbeat-driven. Never arm using a stale connected flag.
+    if (phase != INIT && phase != DONE && (now - g_state_rx).toSec() > 3.0) {
+      ROS_ERROR("[circle] stale FCU heartbeat, yielding control");
+      return 1;
+    }
+    const bool landing = (phase == LAND || (phase == ABORT && abort_land)) &&
+                         g_fcu.mode == land_mode;
     if ((phase == TAKEOFF || phase == CIRCLE || phase == ABORT || phase == LAND) &&
-        (!g_fcu.connected || (g_fcu.mode != "OFFBOARD" &&
-         !((phase == LAND || (phase == ABORT && abort_land)) &&
-           g_fcu.mode == land_mode)))) {
+        (!g_fcu.connected || (!landing && (g_offboard_lost || g_fcu.mode != "OFFBOARD")))) {
       ROS_ERROR("[circle] connection or mission mode lost, yielding control");
       return 1;
     }
@@ -235,6 +248,10 @@ int main(int argc, char** argv) {
 
       case STREAM: {
         // 持续发送地面悬停设定值；满足 Offboard 进入前 >2 Hz、>1 s 的要求
+        if (g_offboard_lost || (auto_arm_offboard && g_fcu.armed && !g_offboard_seen)) {
+          ROS_ERROR("[circle] preflight mode changed, cancelling automatic control");
+          return 1;
+        }
         if (!g_fcu.connected || !pose_ok ||
             std::hypot(g_pos.x - hx, g_pos.y - hy) > 0.10 ||
             std::fabs(g_pos.z - ground_z) > 0.10) {
@@ -406,6 +423,11 @@ int main(int argc, char** argv) {
       }
 
       case LAND: {
+        if (!g_fcu.armed && !g_landed &&
+            (!pose_ok || std::fabs(g_pos.z - ground_z) > 0.10)) {
+          ROS_ERROR("[circle] disarmed without touchdown confirmation");
+          return 1;
+        }
         if (!g_fcu.armed || (g_fcu.mode == land_mode && g_landed)) {
           t_touchdown = now;
           ROS_INFO("[circle] estimated touchdown. TOTAL mission time (liftoff->touchdown) = %.2f s",
@@ -452,5 +474,5 @@ int main(int argc, char** argv) {
     }
     rate.sleep();
   }
-  return 0;
+  return phase == DONE ? 0 : 1;
 }

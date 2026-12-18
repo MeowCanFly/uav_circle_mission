@@ -31,6 +31,6 @@ install(TARGETS circle_mission
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-install(DIRECTORY launch config
+install(DIRECTORY launch config worlds
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )

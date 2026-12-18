@@ -7,7 +7,7 @@ void check(bool ok) {
 }
 
 int main() {
-  for (double period : {4.0, 6.0}) {
+  for (double period : {3.0, 3.2, 3.5, 4.0, 6.0}) {
     for (double sign : {-1.0, 1.0}) {
       for (int laps : {2, 10}) {
         orbit::Profile profile(period, laps);
