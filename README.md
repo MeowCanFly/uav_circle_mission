@@ -34,7 +34,10 @@ uav_circle_mission/
 │   ├── circle_mission.launch     # 只启动节点（MAVROS 已另行启动时用）
 │   └── circle_mission_full.launch# 一键：mavros px4.launch + 节点
 ├── config/
-│   └── circle_mission.yaml       # 全部参数的默认值与注释
+│   ├── circle_mission.yaml       # 全部参数的默认值与注释
+│   └── real_flight.env           # 实机 tmux 一键启动的现场配置
+├── shell/
+│   └── circle.sh                 # 实机 tmux 一键启动（roscore/MAVROS/任务三窗格）
 ├── scripts/
 │   ├── calibrate_yaw.py          # 现场标定 dir_deg
 │   └── set_px4_params.sh         # 通过 MAVROS 设置 PX4 参数（仿真/实机）
@@ -76,13 +79,57 @@ chmod +x src/uav_circle_mission/scripts/calibrate_yaw.py
    ```
 
    终端会打印当前位置、偏航角和 **suggested dir_deg**。
-4. 把该值填入启动命令 `dir_deg:=...`。
+4. 把该值填入启动命令 `dir_deg:=...`。也可直接用 `./shell/circle.sh calibrate` 一次启动 roscore + MAVROS + 标定，在 Pane 2 看结果。
 
 > 若场地允许把起飞点摆在柱心**正东**，可直接 `dir_deg:=0`（ENU 的 X 正向即东）。
 
 ## 5. 运行
 
-### 方式 A：一键启动（MAVROS + 节点）
+### 方式 A：tmux 一键启动（实机推荐）
+
+`shell/circle.sh` 按 `template2026_ws/shell/square.sh` 的窗格方式管理节点：会话 `ros_session`、窗口 `main_nodes`，三个窗格 `tiled` 排列：
+
+| Pane | 内容 |
+|---|---|
+| 0 | `roscore` |
+| 1 | `sleep 3` 后 `roslaunch mavros px4.launch fcu_url:=... gcs_url:=...`（飞控连接/定位） |
+| 2 | `sleep 8` 后做启动前检查，输入 `1` 并倒计时后启动 `circle_mission.launch` |
+
+使用：
+
+```bash
+cd ~/circle_ws/src/uav_circle_mission
+# 先按现场修改（至少确认 FCU_URL 和 DIR_DEG）
+nano config/real_flight.env
+
+# 启动
+./shell/circle.sh
+```
+
+`config/real_flight.env` 默认值：
+
+- `FCU_URL=/dev/ttyUSB0:921600`，按实机串口改（例如 `/dev/ttyACM0:921600`）；
+- `DIR_DEG=0.0`，用 `./shell/circle.sh calibrate` 或 `scripts/calibrate_yaw.py` 标定；
+- `LAP_PERIOD=4.0`、`LAPS=10`、`CIRCLE_RADIUS=1.30`、`CIRCLE_HEIGHT=0.80`；
+- `AUTO_ARM_OFFBOARD=true`：确认后节点自动请求解锁并切 OFFBOARD；若想手动切 OFFBOARD/解锁，改为 `false`（节点只持续发 setpoint 等待飞手操作）；
+- `WAIT_CONFIRM=1`、`START_DELAY_S=5`：Pane 2 等待输入 `1`，再倒计时 5 s 启动任务。
+
+启动前检查（Pane 2）会依次：等待 `/mavros/state connected: True` → 检查飞控已上锁 → 等待 `/mavros/local_position/pose` → 按 `SET_PX4_PARAMS` 决定是否运行 `scripts/set_px4_params.sh` → 打印 CSV 路径 → 等待确认。任何一步不满足都不会启动任务节点；`SET_PX4_PARAMS=0` 可跳过改飞控参数。
+
+tmux 操作：
+
+- `Ctrl-b` + 方向键：切换窗格；
+- `Ctrl-b d`：分离，节点继续运行；
+- `tmux attach -t ros_session`：重新进入；
+- `./shell/circle.sh stop` 或 `tmux kill-session -t ros_session`：关闭整个会话。
+
+只标定 `dir_deg`：把飞机放在起飞点、机头正对柱心，执行 `./shell/circle.sh calibrate`。Pane 2 等待 MAVROS/pose 后运行 `calibrate_yaw.py`，把打印的 `suggested dir_deg` 填入 `config/real_flight.env` 的 `DIR_DEG`，再按 Enter 关闭会话。
+
+只查看配置和将要执行的窗格命令（不启动任何节点）：`./shell/circle.sh --dry-run`。
+
+> Pane 1 默认直接启动 MAVROS。如果实机还需要同时启动雷达/定位（例如 `roslaunch fly_demo utils.launch`），把 `shell/circle.sh` 中 Pane 1 的 `cmd_mavros` 改成你们飞机的组合启动命令即可；三窗格结构保持不变。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。如果已有其它 ROS master，脚本会拒绝启动，避免 Pane 0 的 roscore 抢端口。
+
+### 方式 B：一键启动（MAVROS + 节点）
 
 ```bash
 roslaunch uav_circle_mission circle_mission_full.launch \
@@ -93,7 +140,7 @@ roslaunch uav_circle_mission circle_mission_full.launch \
 
 SITL 时 `fcu_url:=udp://:14540@localhost:14557`。
 
-### 方式 B：分步（已有自己的 MAVROS 启动方式）
+### 方式 C：分步（已有自己的 MAVROS 启动方式）
 
 ```bash
 # 终端 1：你已有的 mavros px4.launch
@@ -121,7 +168,7 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值> lap_peri
 
 计时口径：`liftoff → touchdown`，与比赛计分一致；绕圈只是其中 10×`lap_time`。
 
-### 方式 C：先在虚拟机仿真（PX4 SITL + Gazebo Classic + MAVROS）
+### 方式 D：先在虚拟机仿真（PX4 SITL + Gazebo Classic + MAVROS）
 
 推荐环境：**Ubuntu 20.04 + ROS Noetic + PX4-Autopilot v1.15.2（或 v1.14.4）Gazebo Classic**。
 PX4 v1.16 只支持 Ubuntu 22.04+ 且默认仿真器已换成 Gazebo Harmonic；本节点只用 `/mavros/setpoint_raw/local` 与 `/mavros/state` 等接口，在 v1.14～v1.16 上行为一致。已有能跑的 SITL 环境可直接用，无需重装。
@@ -287,6 +334,7 @@ T_min = 2π · sqrt(R / a_max)
 - **CSV 落盘**：保护触发时统一 flush/close CSV，避免 ABORT 时丢失已记录的轨迹数据。
 - **launch 默认值**：`circle_mission_full.launch` 默认 `circle_radius` 从 0.85 修正为 1.30，与配置文件一致。
 - **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
+- **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / MAVROS / 任务预检，`tiled` 排列；支持输入 `1` 确认、倒计时、可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 2 圈（4.0 s/圈，自动解锁/OFFBOARD，`WAIT_CONFIRM=0`，退出码 0）。
 
 仿真记录（VM：Ubuntu 20.04 + ROS Noetic + MAVROS 1.20.1 + PX4 v1.13.0-beta1-1259 + Gazebo Classic，iris）：
 
