@@ -8,9 +8,12 @@
 //   PX4 用位置+速度+加速度前馈跟踪，匀速平稳绕圈，不靠上位机 PID 硬追。
 //
 // 流程：
-//   INIT -> STREAM(连续发设定值>prestream_s) -> 解锁+OFFBOARD -> TAKEOFF(斜飞到圆周起点0.8m)
+//   INIT -> STREAM(连续发设定值>prestream_s) -> 解锁+OFFBOARD
+//        -> WAIT_CONFIRM(wait_confirm=true 时在地面保持，等待任务窗格输入 1；其他输入取消)
+//        -> TAKEOFF(斜飞到圆周起点0.8m)
 //        -> CIRCLE(按参考角速度绕圈，按反馈累计实际整圈数，满 laps 圈) -> LAND(AUTO.LAND)
 //        -> DONE(统计离地->触地总时间)
+//   WAIT_CONFIRM 取消时进入 CANCEL：切 AUTO.LAND 并请求上锁，确认 disarmed 后才退出。
 //
 // 计时口径：离地(z>0.05)开始，触地(disarmed 或 z<0.05)结束。
 // 安全保护：定位超时 / 跟踪误差持续超限 / 实际半径过小(贴柱) / 参考进度远超实际
@@ -27,6 +30,10 @@
 #include <cmath>
 #include <fstream>
 #include <string>
+
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
 
 using Target = mavros_msgs::PositionTarget;
 
@@ -74,6 +81,7 @@ int main(int argc, char** argv) {
   double rate_hz = 50.0;        // 控制频率
   double prestream_s = 2.0;     // 进入 Offboard 前连续发送设定值的时长（需 >1 s）
   bool auto_arm_offboard = true;
+  bool wait_confirm = false;    // 进入 OFFBOARD 后是否等待操作者输入 1 再起飞
   double pose_timeout = 0.5;    // 定位反馈超时
   double max_track_err = 0.45;  // 跟踪误差阈值（m）
   double max_err_persist = 1.0; // 误差持续超限时间（s）
@@ -94,6 +102,7 @@ int main(int argc, char** argv) {
   pnh.param("control_rate", rate_hz, rate_hz);
   pnh.param("prestream_s", prestream_s, prestream_s);
   pnh.param("auto_arm_offboard", auto_arm_offboard, auto_arm_offboard);
+  pnh.param("wait_confirm", wait_confirm, wait_confirm);
   pnh.param("pose_timeout", pose_timeout, pose_timeout);
   pnh.param("max_track_err", max_track_err, max_track_err);
   pnh.param("max_err_persist", max_err_persist, max_err_persist);
@@ -139,7 +148,7 @@ int main(int argc, char** argv) {
     g_pub.publish(cmd);
   };
 
-  enum Phase { INIT, STREAM, TAKEOFF, CIRCLE, LAND, ABORT, DONE };
+  enum Phase { INIT, STREAM, WAIT_CONFIRM, CANCEL, TAKEOFF, CIRCLE, LAND, ABORT, DONE };
   Phase phase = INIT;
 
   double hx = 0, hy = 0;        // 起飞点（home）
@@ -158,6 +167,38 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   bool csv_open = false;
   double last_csv_t = -1.0;
+
+  // OFFBOARD 后的起飞确认：非阻塞读取任务窗格 stdin，输入 1+Enter 才起飞。
+  std::string confirm_buf;
+  int confirm_choice = 0;  // 0=等待，1=确认起飞，-1=取消
+  auto pollConfirm = [&]() {
+    if (confirm_choice != 0) return;
+    struct pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (::poll(&pfd, 1, 0) <= 0) return;
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      confirm_choice = -1;
+      return;
+    }
+    if (!(pfd.revents & POLLIN)) return;
+    char buf[128];
+    const ssize_t n = ::read(STDIN_FILENO, buf, sizeof(buf));
+    if (n <= 0) { confirm_choice = -1; return; }
+    confirm_buf.append(buf, static_cast<size_t>(n));
+    std::size_t pos;
+    while ((pos = confirm_buf.find_first_of("\r\n")) != std::string::npos) {
+      std::string line = confirm_buf.substr(0, pos);
+      confirm_buf.erase(0, pos + 1);
+      const std::size_t a = line.find_first_not_of(" \t");
+      if (a == std::string::npos) continue;  // 忽略空行
+      const std::size_t b = line.find_last_not_of(" \t");
+      line = line.substr(a, b - a + 1);
+      confirm_choice = (line == "1") ? 1 : -1;
+      return;
+    }
+  };
 
   auto goAbort = [&]() {
     // 保护触发时先把已采集的数据落盘，否则缓冲区里的 CSV 记录会丢失
@@ -223,10 +264,79 @@ int main(int argc, char** argv) {
         }
         if ((now - t_stream_start).toSec() >= prestream_s &&
             g_fcu.mode == "OFFBOARD" && g_fcu.armed) {
-          ROS_INFO("[circle] OFFBOARD + armed, takeoff to (%.2f, %.2f, %.2f)", x0, y0, H);
-          takeoff_dwell = 0.0;
-          phase = TAKEOFF;
+          ROS_INFO("[circle] OFFBOARD + armed, targeting takeoff point (%.2f, %.2f, %.2f)", x0, y0, H);
+          if (wait_confirm) {
+            // 丢弃提示前误触/预输入的内容，必须看到提示后再输入 1，避免意外立即起飞。
+            ::tcflush(STDIN_FILENO, TCIFLUSH);
+            ROS_INFO("[circle] >>> OFFBOARD ready; holding on ground. Type 1 + Enter to take off (other input cancels) <<<");
+            confirm_choice = 0;
+            confirm_buf.clear();
+            phase = WAIT_CONFIRM;
+          } else {
+            takeoff_dwell = 0.0;
+            phase = TAKEOFF;
+          }
         }
+        break;
+      }
+
+      case WAIT_CONFIRM: {
+        if (!g_fcu.armed) {
+          ROS_WARN("[circle] disarmed while waiting for takeoff confirmation; mission cancelled");
+          phase = DONE;
+          break;
+        }
+        if (!pose_ok) {
+          ROS_ERROR("[circle] pose timeout while waiting for takeoff confirmation");
+          goAbort();
+          break;
+        }
+
+        // 保持进入 OFFBOARD 时的地面位置，保证 Offboard 不因设定值超时而退出。
+        publish(hx, hy, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+        pollConfirm();
+        if (confirm_choice > 0) {
+          if (g_fcu.mode == "OFFBOARD" && g_fcu.armed) {
+            ROS_INFO("[circle] takeoff confirmed by operator (1)");
+            takeoff_dwell = 0.0;
+            phase = TAKEOFF;
+          } else {
+            ROS_WARN_THROTTLE(1.0,
+                "[circle] takeoff confirmed but mode=%s armed=%d; waiting for OFFBOARD",
+                g_fcu.mode.c_str(), (int)g_fcu.armed);
+          }
+        } else if (confirm_choice < 0) {
+          ROS_WARN("[circle] takeoff cancelled; switching to %s and disarming (wait for disarm)",
+                   land_mode.c_str());
+          last_req_sec = -1;
+          phase = CANCEL;
+        }
+        break;
+      }
+
+      case CANCEL: {
+        // 取消起飞时绝不直接退出：保持地面位置，切换 AUTO.LAND 并请求上锁，
+        // 直到飞控确认 disarmed 才结束，避免节点退出后剩飞机仍解锁。
+        if (!g_fcu.armed) {
+          ROS_INFO("[circle] takeoff cancelled; vehicle disarmed");
+          phase = DONE;
+          break;
+        }
+        if (pose_ok) {
+          publish(hx, hy, std::max(0.0, (double)g_pos.z), 0, 0, 0, 0, kMaskPosOnly);
+        }
+        const int sec = (int)now.toSec();
+        if (sec != last_req_sec) {
+          last_req_sec = sec;
+          mavros_msgs::SetMode md;
+          md.request.custom_mode = land_mode;
+          mode_srv.call(md);
+          mavros_msgs::CommandBool disarm;
+          disarm.request.value = false;
+          arm_srv.call(disarm);
+        }
+        ROS_WARN_THROTTLE(1.0,
+            "[circle] takeoff cancelled; waiting for %s/disarm ...", land_mode.c_str());
         break;
       }
 

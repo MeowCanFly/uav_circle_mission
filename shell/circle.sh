@@ -4,16 +4,16 @@
 #   会话 ros_session，窗口 main_nodes，tiled 排列。
 #
 # 用法：
-#   ./shell/circle.sh                 启动实机任务（Pane 0/1/2 = roscore / MAVROS / 任务）
+#   ./shell/circle.sh                 启动实机任务（Pane 0/1/2 = roscore / 飞控、雷达和定位 / 任务）
 #   ./shell/circle.sh sim             仿真任务：先在另一个终端启动仿真，再运行本命令
 #                                     （Pane 0/1/2 = 状态监控 / 位置监控 / 任务）
-#   ./shell/circle.sh calibrate       只启动 roscore + MAVROS + 起飞点方位标定
+#   ./shell/circle.sh calibrate       只启动 roscore + 飞控、雷达和定位 + 起飞点方位标定
 #   ./shell/circle.sh stop            关闭 tmux 会话
 #   ./shell/circle.sh --config FILE   使用其它配置文件
 #   ./shell/circle.sh --session NAME  使用其它 tmux 会话名
 #   ./shell/circle.sh --dry-run       只打印配置和将要执行的窗格命令
 #
-# 需要：tmux、ROS 1、已编译并 source 过的 catkin 工作空间、MAVROS。
+# 需要：tmux、ROS 1、已编译并 source 过的 catkin 工作空间；实机还需要 fly_demo utils.launch。
 # 仿真分终端流程：
 #   终端 1：bash shell/run_sitl_gui.sh       （roscore + Gazebo GUI + PX4 + MAVROS）
 #   终端 2：./shell/circle.sh sim            （复用终端 1 的仿真，不重复启动 roscore/MAVROS）
@@ -47,18 +47,21 @@ usage() {
 
 实机窗格（单窗口 main_nodes，tiled）：
   Pane 0  roscore
-  Pane 1  sleep 3 后启动 MAVROS（飞控连接）
-  Pane 2  sleep 8 后进入任务预检；确认输入 1 后启动 circle_mission
+  Pane 1  sleep 3 后启动飞控、雷达和定位（默认 roslaunch fly_demo utils.launch）
+  Pane 2  sleep 8 后自动做任务预检并启动 circle_mission；
+          进入 OFFBOARD 后在 Pane 2 输入 1 再按 Enter 起飞（WAIT_CONFIRM=1）
 
 仿真窗格（另一个终端先运行 shell/run_sitl_gui.sh）：
   Pane 0  /mavros/state 状态监控
   Pane 1  /mavros/local_position/pose 位置监控
-  Pane 2  任务预检；确认输入 1 后启动 circle_mission
+  Pane 2  任务预检并启动 circle_mission；
+          进入 OFFBOARD 后在 Pane 2 输入 1 再按 Enter 起飞（WAIT_CONFIRM=1）
   配置默认使用 config/sim_gui.env，tmux 会话/窗口/布局与实机相同。
 
 任务参数：
   圈数 laps、每圈周期 lap_period 等写在 MISSION_CONFIG 指向的 YAML 中（默认 10、4.0 s），
-  启动时由 rosparam load 导入；实机调整请改 YAML 或用 rosparam set（节点启动前）。
+  启动时由 rosparam load 导入；实机飞完后改 YAML 再 rosparam load，下次启动生效。
+  WAIT_CONFIRM=1：自动解锁并进入 OFFBOARD 后，按 1 起飞；=0：进入 OFFBOARD 后直接起飞。
 
 操作：
   Ctrl-b 方向键  切换窗格
@@ -171,7 +174,7 @@ CLOCKWISE="$(cfg_value CLOCKWISE 'false')"
 AUTO_ARM_OFFBOARD="$(cfg_value AUTO_ARM_OFFBOARD 'true')"
 SET_PX4_PARAMS="$(cfg_value SET_PX4_PARAMS '1')"
 WAIT_CONFIRM="$(cfg_value WAIT_CONFIRM '1')"
-START_DELAY_S="$(cfg_value START_DELAY_S '5')"
+START_DELAY_S="$(cfg_value START_DELAY_S '0')"
 CSV_DIR="$(cfg_value CSV_DIR '~/circle_flight_data')"
 CSV_DIR="${CSV_DIR/#\~/$HOME}"
 
@@ -328,7 +331,7 @@ pane_pose_monitor() {
 }
 
 pane_mission() {
-  local state rc answer csv_file dev
+  local state rc csv_file dev wait_confirm_arg
   local -a launch_args
   echo
   echo "================ circle_mission 启动前检查 ================"
@@ -400,23 +403,16 @@ pane_mission() {
   fi
 
   if is_true "$WAIT_CONFIRM"; then
+    wait_confirm_arg=true
     echo
-    echo "[circle] 飞前确认：螺旋桨附近无人、飞行区清空、遥控器就绪、飞控已上锁。"
-    if is_true "$AUTO_ARM_OFFBOARD"; then
-      echo "[circle] 任务节点预流后将自动请求解锁并切 OFFBOARD。"
-    else
-      echo "[circle] 节点只持续发 setpoint；启动后请手动切 OFFBOARD 并解锁。"
-    fi
-    printf "[circle] 确认后输入 1 再按 Enter 开始（直接回车/其他输入取消）: "
-    if ! read -r answer; then
-      echo
-      echo "[circle] 未读到确认输入，任务未启动。"
-      return 1
-    fi
-    if [ "$answer" != "1" ]; then
-      echo "[circle] 已取消，任务节点未启动。"
-      return 1
-    fi
+    echo "[circle] 启动后节点会自动请求解锁并切 OFFBOARD；进入 OFFBOARD 后在本窗格输入 1 再按 Enter 起飞。"
+  else
+    wait_confirm_arg=false
+    echo
+    echo "[circle] WAIT_CONFIRM=0：节点将自动请求解锁、切 OFFBOARD 并直接起飞。"
+  fi
+  if ! is_true "$AUTO_ARM_OFFBOARD"; then
+    echo "[circle] AUTO_ARM_OFFBOARD=false：节点只持续发 setpoint；请手动切 OFFBOARD 并解锁。"
   fi
 
   if [ "${START_DELAY_S:-0}" -gt 0 ] 2>/dev/null; then
@@ -437,6 +433,7 @@ pane_mission() {
     "takeoff_dist:=$TAKEOFF_DIST"
     "clockwise:=$CLOCKWISE"
     "auto_arm_offboard:=$AUTO_ARM_OFFBOARD"
+    "wait_confirm:=$wait_confirm_arg"
   )
   if [ -n "$csv_file" ]; then
     launch_args+=("csv_path:=$csv_file")

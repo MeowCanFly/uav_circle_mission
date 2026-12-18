@@ -9,6 +9,7 @@
   <arg name="takeoff_dist" default="1.2"/>
   <arg name="clockwise" default="false"/>
   <arg name="auto_arm_offboard" default="true"/>
+  <arg name="wait_confirm" default="false"/>
   <arg name="csv_path" default=""/>
   <arg name="config" default="$(find uav_circle_mission)/config/circle_mission.yaml"/>
 
@@ -25,6 +26,7 @@
     <arg name="takeoff_dist" value="$(arg takeoff_dist)"/>
     <arg name="clockwise" value="$(arg clockwise)"/>
     <arg name="auto_arm_offboard" value="$(arg auto_arm_offboard)"/>
+    <arg name="wait_confirm" value="$(arg wait_confirm)"/>
     <arg name="csv_path" value="$(arg csv_path)"/>
     <arg name="config" value="$(arg config)"/>
   </include>
