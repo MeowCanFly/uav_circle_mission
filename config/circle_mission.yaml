@@ -1,5 +1,7 @@
 # 绕方柱十圈任务配置（单位：m / s / deg / Hz）
-# 通过 circle_mission.launch 加载，launch 的 arg 会覆盖这里对应的值。
+# 通过 circle_mission.launch 用 rosparam load 导入到 /circle_mission；
+# laps 和 lap_period 以本文件为准（实机调整直接改这里，或用 rosparam load/set），
+# 其余带同名 launch arg 的参数会被 launch 覆盖。
 
 # ---------- 几何 ----------
 circle_radius: 1.30      # 绕飞圆半径（柱心到飞机中心的水平距离）
@@ -11,11 +13,11 @@ takeoff_dist: 1.2        # 起飞点到柱心的水平距离（m）
 clockwise: false         # false = 逆时针(CCW)，true = 顺时针(CW)
 
 # ---------- 速度 / 时间 ----------
-lap_period: 4.0          # 每圈参考时长（秒）。规则要求 < 6 s；4.0 s 在 iris/PX4 1.13 SITL 实测稳定
+lap_period: 4.0          # 每圈参考时长（秒），默认 4.0；实机可用 rosparam load/set 调整。规则要求 < 6 s
                          # 3.0 s 需要约 5.70 m/s^2 向心加速度（倾角约 30°），对跟踪能力要求更高
 start_ramp_s: 1.2        # 绕圈起步平滑时间（秒）：角速度从 0 按半余弦(S曲线)升到 ω，参考加加速度有界
                          # 0 = 关闭（旧行为）；首圈实际用时约多 start_ramp_s/2
-laps: 10                 # 总圈数
+laps: 10                 # 总圈数，默认 10；实机可用 rosparam load/set 调整
 
 # ---------- 运行控制 ----------
 control_rate: 50.0       # 控制循环频率（Hz）

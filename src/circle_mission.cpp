@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
   // ---------------- 参数 ----------------
   double R = 1.30;              // 绕飞圆半径（柱心到飞机中心的水平距离），留出机身/桨叶与内切余量
   double H = 0.80;              // 绕飞高度
-  double T = 3.0;               // 每圈参考时长（秒），要求 < 6 s，默认 3.0 留足余量
+  double T = 4.0;               // 每圈参考时长（秒），要求 < 6 s，默认 4.0（可在 YAML 中用 rosparam 调整）
   double start_ramp_s = 1.2;    // 绕圈起步平滑时间（s）：角速度从 0 平滑升到 ω，消除起步阶跃
   int laps = 10;                // 圈数
   double dir_deg = 0.0;         // 起飞点相对柱心的方位角（度），用 calibrate_yaw.py 标定
@@ -154,6 +154,7 @@ int main(int argc, char** argv) {
   double err_persist = 0.0;
   double prev_lap_elapsed = 0.0;
   int last_lap_print = 0;
+  double last_time_print = -1.0;  // 任务计时（liftoff -> touchdown）在窗格中的秒级显示
   std::ofstream csv;
   bool csv_open = false;
   double last_csv_t = -1.0;
@@ -421,6 +422,15 @@ int main(int argc, char** argv) {
       case DONE: {
         if (csv_open) { csv.flush(); csv.close(); csv_open = false; }
         return 0;
+      }
+    }
+    // 在任务窗格中额外显示任务计时：从检测到起飞（liftoff）开始，到降落（touchdown）结束。
+    // 1 Hz 打印；触地后 phase 变为 DONE，此处不再累计/输出，最终总时长由 touchdown 日志给出。
+    if (!t_liftoff.isZero() && phase != DONE) {
+      const double mission_t = (now - t_liftoff).toSec();
+      if (last_time_print < 0.0 || mission_t - last_time_print >= 1.0) {
+        last_time_print = mission_t;
+        ROS_INFO("[circle] mission time = %.2f s", mission_t);
       }
     }
     rate.sleep();

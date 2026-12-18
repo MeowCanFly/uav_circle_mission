@@ -4,9 +4,7 @@
   <arg name="gcs_url" default=""/>
   <arg name="circle_radius" default="1.30"/>
   <arg name="circle_height" default="0.80"/>
-  <arg name="lap_period" default="4.0"/>
   <arg name="start_ramp_s" default="1.2"/>
-  <arg name="laps" default="10"/>
   <arg name="dir_deg" default="0.0"/>
   <arg name="takeoff_dist" default="1.2"/>
   <arg name="clockwise" default="false"/>
@@ -22,9 +20,7 @@
   <include file="$(find uav_circle_mission)/launch/circle_mission.launch">
     <arg name="circle_radius" value="$(arg circle_radius)"/>
     <arg name="circle_height" value="$(arg circle_height)"/>
-    <arg name="lap_period" value="$(arg lap_period)"/>
     <arg name="start_ramp_s" value="$(arg start_ramp_s)"/>
-    <arg name="laps" value="$(arg laps)"/>
     <arg name="dir_deg" value="$(arg dir_deg)"/>
     <arg name="takeoff_dist" value="$(arg takeoff_dist)"/>
     <arg name="clockwise" value="$(arg clockwise)"/>

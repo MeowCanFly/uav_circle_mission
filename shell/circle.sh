@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 实机绕圈任务一键启动。
+# 绕圈任务一键启动（实机 / 仿真）。
 # 窗格布局参照 template2026_ws/shell/square.sh：
-#   会话 ros_session，窗口 main_nodes，Pane 0/1/2 为 roscore / MAVROS / 任务，tiled 排列。
+#   会话 ros_session，窗口 main_nodes，tiled 排列。
 #
 # 用法：
-#   ./shell/circle.sh                 启动实机任务
+#   ./shell/circle.sh                 启动实机任务（Pane 0/1/2 = roscore / MAVROS / 任务）
+#   ./shell/circle.sh sim             仿真任务：先在另一个终端启动仿真，再运行本命令
+#                                     （Pane 0/1/2 = 状态监控 / 位置监控 / 任务）
 #   ./shell/circle.sh calibrate       只启动 roscore + MAVROS + 起飞点方位标定
 #   ./shell/circle.sh stop            关闭 tmux 会话
 #   ./shell/circle.sh --config FILE   使用其它配置文件
@@ -12,6 +14,9 @@
 #   ./shell/circle.sh --dry-run       只打印配置和将要执行的窗格命令
 #
 # 需要：tmux、ROS 1、已编译并 source 过的 catkin 工作空间、MAVROS。
+# 仿真分终端流程：
+#   终端 1：bash shell/run_sitl_gui.sh       （roscore + Gazebo GUI + PX4 + MAVROS）
+#   终端 2：./shell/circle.sh sim            （复用终端 1 的仿真，不重复启动 roscore/MAVROS）
 set -u
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -23,14 +28,16 @@ MODE="start"
 SESSION="${AIRHUST_SESSION:-${AIRHUST_TMUX_SESSION:-ros_session}}"
 WINDOW="${AIRHUST_WINDOW:-main_nodes}"
 CONFIG_FILE="${AIRHUST_FLIGHT_CONF:-$DEFAULT_CONFIG}"
+CONFIG_SET=0
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-实机绕圈任务一键启动（tmux）
+绕圈任务一键启动（tmux）
 
 用法：
   ./shell/circle.sh [start]                 启动实机飞行任务
+  ./shell/circle.sh sim                     仿真任务：复用另一个终端已启动的仿真
   ./shell/circle.sh calibrate               标定起飞点方位角（DIR_DEG）
   ./shell/circle.sh stop                    关闭 tmux 会话
   ./shell/circle.sh --dry-run               只打印配置和窗格命令，不启动
@@ -38,10 +45,20 @@ usage() {
   ./shell/circle.sh --session NAME          指定 tmux 会话名（默认 ros_session）
   ./shell/circle.sh -h | --help             显示本帮助
 
-窗格（单窗口 main_nodes，tiled）：
+实机窗格（单窗口 main_nodes，tiled）：
   Pane 0  roscore
   Pane 1  sleep 3 后启动 MAVROS（飞控连接）
   Pane 2  sleep 8 后进入任务预检；确认输入 1 后启动 circle_mission
+
+仿真窗格（另一个终端先运行 shell/run_sitl_gui.sh）：
+  Pane 0  /mavros/state 状态监控
+  Pane 1  /mavros/local_position/pose 位置监控
+  Pane 2  任务预检；确认输入 1 后启动 circle_mission
+  配置默认使用 config/sim_gui.env，tmux 会话/窗口/布局与实机相同。
+
+任务参数：
+  圈数 laps、每圈周期 lap_period 等写在 MISSION_CONFIG 指向的 YAML 中（默认 10、4.0 s），
+  启动时由 rosparam load 导入；实机调整请改 YAML 或用 rosparam set（节点启动前）。
 
 操作：
   Ctrl-b 方向键  切换窗格
@@ -57,6 +74,10 @@ while [ $# -gt 0 ]; do
       MODE=start
       shift
       ;;
+    sim|sim-gui|sitl)
+      MODE=sim
+      shift
+      ;;
     calibrate|calib)
       MODE=calibrate
       shift
@@ -65,7 +86,7 @@ while [ $# -gt 0 ]; do
       MODE=stop
       shift
       ;;
-    --pane-mission|--pane-calib)
+    --pane-mission|--pane-calib|--pane-state|--pane-pose)
       MODE="${1#--}"
       shift
       ;;
@@ -77,6 +98,7 @@ while [ $# -gt 0 ]; do
     --config)
       if [ $# -lt 2 ]; then echo "[circle] --config 需要一个路径" >&2; exit 2; fi
       CONFIG_FILE="$2"
+      CONFIG_SET=1
       shift 2
       ;;
     --dry-run)
@@ -94,6 +116,10 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$MODE" = "sim" ] && [ "$CONFIG_SET" = 0 ]; then
+  CONFIG_FILE="$PKG_DIR/config/sim_gui.env"
+fi
 
 export AIRHUST_FLIGHT_CONF="$CONFIG_FILE"
 export AIRHUST_SESSION="$SESSION"
@@ -139,9 +165,7 @@ DIR_DEG="$(cfg_value DIR_DEG '0.0')"
 TAKEOFF_DIST="$(cfg_value TAKEOFF_DIST '1.2')"
 CIRCLE_RADIUS="$(cfg_value CIRCLE_RADIUS '1.30')"
 CIRCLE_HEIGHT="$(cfg_value CIRCLE_HEIGHT '0.80')"
-LAP_PERIOD="$(cfg_value LAP_PERIOD '4.0')"
 START_RAMP_S="$(cfg_value START_RAMP_S '1.2')"
-LAPS="$(cfg_value LAPS '10')"
 CLOCKWISE="$(cfg_value CLOCKWISE 'false')"
 AUTO_ARM_OFFBOARD="$(cfg_value AUTO_ARM_OFFBOARD 'true')"
 SET_PX4_PARAMS="$(cfg_value SET_PX4_PARAMS '1')"
@@ -149,6 +173,35 @@ WAIT_CONFIRM="$(cfg_value WAIT_CONFIRM '1')"
 START_DELAY_S="$(cfg_value START_DELAY_S '5')"
 CSV_DIR="$(cfg_value CSV_DIR '~/circle_flight_data')"
 CSV_DIR="${CSV_DIR/#\~/$HOME}"
+
+MISSION_CONFIG="$(cfg_value MISSION_CONFIG 'config/circle_mission.yaml')"
+case "$MISSION_CONFIG" in
+  "~") MISSION_CONFIG="$HOME" ;;
+  "~/"*) MISSION_CONFIG="$HOME/${MISSION_CONFIG#\~/}" ;;
+  /*) ;;
+  *) MISSION_CONFIG="$PKG_DIR/$MISSION_CONFIG" ;;
+esac
+
+# 读取简单 YAML 标量键（用于窗格预检显示；实际参数由 rosparam load 导入）。
+yaml_value() {
+  local yaml_file="$1" key="$2" default="${3:-}" line value
+  if [ ! -f "$yaml_file" ]; then
+    printf '%s' "$default"
+    return 0
+  fi
+  line="$(grep -E "^[[:space:]]*${key}:" "$yaml_file" 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$line" ]; then
+    value="${line#*:}"
+    value="${value%$'\r'}"
+    value="$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+    printf '%s' "$value"
+  else
+    printf '%s' "$default"
+  fi
+}
+
+LAPS="$(yaml_value "$MISSION_CONFIG" laps '10')"
+LAP_PERIOD="$(yaml_value "$MISSION_CONFIG" lap_period '4.0')"
 
 is_true() {
   case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -237,12 +290,49 @@ wait_for_pose() {
   return 1
 }
 
+pane_state_monitor() {
+  local state
+  echo "[circle] 状态监控窗格（复用已有 ROS master/MAVROS）..."
+  while true; do
+    clear
+    echo "========== 仿真状态 /mavros/state  $(date '+%H:%M:%S') =========="
+    state="$(fetch_state)"
+    if [ -n "$state" ]; then
+      printf '%s\n' "$state" | sed 's/^/  /'
+    else
+      echo "  等待 /mavros/state ...（roscore/MAVROS 由终端 1 的仿真提供）"
+    fi
+    echo
+    echo "本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话"
+    sleep 1
+  done
+}
+
+pane_pose_monitor() {
+  local pose
+  echo "[circle] 位置监控窗格（复用已有 ROS master/MAVROS）..."
+  while true; do
+    clear
+    echo "========== 本地位置 /mavros/local_position/pose  $(date '+%H:%M:%S') =========="
+    pose="$(fetch_pose)"
+    if [ -n "$pose" ]; then
+      printf '%s\n' "$pose" | sed 's/^/  /'
+    else
+      echo "  等待 /mavros/local_position/pose ..."
+    fi
+    echo
+    echo "本窗格只读；Ctrl-b d 分离；./shell/circle.sh stop 关闭整个会话"
+    sleep 1
+  done
+}
+
 pane_mission() {
   local state rc answer csv_file dev
   local -a launch_args
   echo
-  echo "================ circle_mission 实机启动前检查 ================"
+  echo "================ circle_mission 启动前检查 ================"
   echo "[circle] 配置文件 : $CONFIG_FILE"
+  echo "[circle] 任务 YAML : $MISSION_CONFIG（rosparam load）"
   echo "[circle] fcu_url   : $FCU_URL"
   echo "[circle] 轨迹      : radius=$CIRCLE_RADIUS m height=$CIRCLE_HEIGHT m lap_period=$LAP_PERIOD s laps=$LAPS dir_deg=$DIR_DEG ramp=$START_RAMP_S s"
   echo "[circle] 选项      : auto_arm_offboard=$AUTO_ARM_OFFBOARD clockwise=$CLOCKWISE"
@@ -256,9 +346,9 @@ pane_mission() {
       ;;
   esac
 
-  echo "[circle] 等待 MAVROS 连接飞控（最多 90 s，可看 Pane 1 的 mavros 输出）..."
+  echo "[circle] 等待 MAVROS 连接飞控（最多 90 s；实机看 Pane 1，仿真看终端 1）..."
   if ! wait_for_connected; then
-    echo "[circle] 等待 MAVROS 连接超时；请检查 Pane 1 和 FCU_URL，任务未启动。" >&2
+    echo "[circle] 等待 MAVROS 连接超时；请检查 MAVROS 和 FCU_URL，任务未启动。" >&2
     return 1
   fi
 
@@ -276,6 +366,17 @@ pane_mission() {
   fi
   echo "[circle] 当前位置："
   fetch_pose | sed 's/^/  /'
+
+  if [ ! -f "$MISSION_CONFIG" ]; then
+    echo "[circle] 找不到任务参数 YAML：$MISSION_CONFIG；任务未启动。" >&2
+    return 1
+  fi
+  echo "[circle] 用 rosparam 导入任务参数：$MISSION_CONFIG -> /circle_mission"
+  if ! rosparam load "$MISSION_CONFIG" /circle_mission; then
+    echo "[circle] rosparam load 失败；检查 YAML 格式后重试，任务未启动。" >&2
+    return 1
+  fi
+  echo "[circle] 导入后 laps=$(rosparam get /circle_mission/laps 2>/dev/null || echo '?') lap_period=$(rosparam get /circle_mission/lap_period 2>/dev/null || echo '?')"
 
   if is_true "$SET_PX4_PARAMS"; then
     echo "[circle] 设置 PX4 建议参数（scripts/set_px4_params.sh）..."
@@ -327,12 +428,11 @@ pane_mission() {
   fi
 
   launch_args=(
+    "config:=$MISSION_CONFIG"
     "dir_deg:=$DIR_DEG"
     "circle_radius:=$CIRCLE_RADIUS"
     "circle_height:=$CIRCLE_HEIGHT"
-    "lap_period:=$LAP_PERIOD"
     "start_ramp_s:=$START_RAMP_S"
-    "laps:=$LAPS"
     "takeoff_dist:=$TAKEOFF_DIST"
     "clockwise:=$CLOCKWISE"
     "auto_arm_offboard:=$AUTO_ARM_OFFBOARD"
@@ -349,7 +449,8 @@ pane_mission() {
   if [ -n "$csv_file" ]; then
     echo "[circle] CSV：$csv_file"
   fi
-  echo "[circle] 关闭 tmux 会话：tmux kill-session -t $SESSION"
+  echo "[circle] 任务结束；如需关闭 tmux 会话：tmux kill-session -t $SESSION"
+  echo "[circle] 可继续在当前窗格修改 YAML 并用 rosparam load 导入参数（下次启动生效）。"
   return "$rc"
 }
 
@@ -406,8 +507,8 @@ resolve_source_files() {
 }
 
 start_session() {
-  local pane_shell env_prefix source_cmd cmd_roscore cmd_mavros cmd_pane2
-  local q_self q_config q_session q_window q_fcu q_gcs
+  local pane_shell env_prefix source_cmd cmd_pane0 cmd_pane1 cmd_pane2
+  local q_self q_config q_session q_window q_fcu q_gcs sim_helper
 
   if command -v zsh >/dev/null 2>&1; then
     pane_shell="${AIRHUST_PANE_SHELL:-zsh}"
@@ -438,24 +539,39 @@ start_session() {
   q_gcs="$(printf '%q' "gcs_url:=$GCS_URL")"
   env_prefix="env AIRHUST_FLIGHT_CONF=$q_config AIRHUST_SESSION=$q_session AIRHUST_WINDOW=$q_window"
 
-  cmd_roscore="$source_cmd; roscore"
-  cmd_mavros="sleep 3; $source_cmd; roslaunch mavros px4.launch $q_fcu $q_gcs"
-  if [ "$MODE" = "calibrate" ]; then
-    cmd_pane2="sleep 8; $source_cmd; $env_prefix bash $q_self --pane-calib"
+  sim_helper="$SELF_DIR/run_sitl_gui.sh"
+  if [ "$MODE" = "sim" ]; then
+    # 仿真分终端：roscore/MAVROS 已在终端 1 运行，这里只做监控和任务启动。
+    cmd_pane0="$source_cmd; $env_prefix bash $q_self --pane-state"
+    cmd_pane1="$source_cmd; $env_prefix bash $q_self --pane-pose"
+    cmd_pane2="$source_cmd; $env_prefix bash $q_self --pane-mission"
   else
-    cmd_pane2="sleep 8; $source_cmd; $env_prefix bash $q_self --pane-mission"
+    cmd_pane0="$source_cmd; roscore"
+    cmd_pane1="sleep 3; $source_cmd; roslaunch mavros px4.launch $q_fcu $q_gcs"
+    if [ "$MODE" = "calibrate" ]; then
+      cmd_pane2="sleep 8; $source_cmd; $env_prefix bash $q_self --pane-calib"
+    else
+      cmd_pane2="sleep 8; $source_cmd; $env_prefix bash $q_self --pane-mission"
+    fi
   fi
 
   if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] 模式      : $MODE"
     echo "[dry-run] 配置      : $CONFIG_FILE"
+    echo "[dry-run] 任务 YAML : $MISSION_CONFIG（laps=$LAPS lap_period=$LAP_PERIOD）"
     echo "[dry-run] 会话/窗口 : $SESSION / $WINDOW（pane-base-index 0，tiled）"
     echo "[dry-run] 窗格 shell: $pane_shell"
     echo "[dry-run] ROS setup : $ROS_SETUP"
     echo "[dry-run] WS setup  : $PANE_WS_SETUP"
-    echo "[dry-run] fcu_url   : $FCU_URL"
-    echo "[dry-run] gcs_url   : ${GCS_URL:-<empty>}"
-    echo "[dry-run] Pane 0    : $cmd_roscore"
-    echo "[dry-run] Pane 1    : $cmd_mavros"
+    if [ "$MODE" = "sim" ]; then
+      echo "[dry-run] 前提      : 另一个终端先运行 bash $(printf '%q' "$sim_helper")"
+      echo "[dry-run] 说明      : 复用已有 roscore/MAVROS，不重复启动仿真"
+    else
+      echo "[dry-run] fcu_url   : $FCU_URL"
+      echo "[dry-run] gcs_url   : ${GCS_URL:-<empty>}"
+    fi
+    echo "[dry-run] Pane 0    : $cmd_pane0"
+    echo "[dry-run] Pane 1    : $cmd_pane1"
     echo "[dry-run] Pane 2    : $cmd_pane2"
     exit 0
   fi
@@ -469,11 +585,21 @@ start_session() {
     exit 1
   fi
 
-  # 启动前确认没有其它 ROS master，避免 Pane 0 的 roscore 立刻退出。
   setup_ros_env || exit 1
-  if timeout 2 rosnode list >/dev/null 2>&1; then
-    echo "[circle] 检测到已有 ROS master；请先关闭现有 ROS，再运行本脚本。" >&2
-    exit 1
+  if [ "$MODE" = "sim" ]; then
+    # 仿真分终端：必须已有终端 1 启动的 ROS master / MAVROS。
+    if ! timeout 2 rosnode list >/dev/null 2>&1; then
+      echo "[circle] 未检测到 ROS master；请先在另一个终端启动可视化仿真：" >&2
+      echo "  bash $(printf '%q' "$sim_helper")" >&2
+      echo "[circle] 等 Gazebo 窗口和 MAVROS 启动后，再运行 ./shell/circle.sh sim。" >&2
+      exit 1
+    fi
+  else
+    # 实机模式：确认没有其它 ROS master，避免 Pane 0 的 roscore 立刻退出。
+    if timeout 2 rosnode list >/dev/null 2>&1; then
+      echo "[circle] 检测到已有 ROS master；请先关闭现有 ROS，再运行本脚本。" >&2
+      exit 1
+    fi
   fi
 
   tmux_run() {
@@ -488,12 +614,12 @@ start_session() {
   tmux_run new-session -d -s "$SESSION" -n "$WINDOW" "$pane_shell"
   tmux_run set-window-option -t "$SESSION:$WINDOW" pane-base-index 0
 
-  # Pane 0：ROS 主服务。
-  tmux_run send-keys -t "$SESSION:$WINDOW.0" "$cmd_roscore" C-m
+  # Pane 0：实机是 roscore；仿真分终端时是状态监控（复用终端 1 的仿真）。
+  tmux_run send-keys -t "$SESSION:$WINDOW.0" "$cmd_pane0" C-m
 
-  # Pane 1：飞控连接、定位（MAVROS）。
+  # Pane 1：实机是飞控连接（MAVROS）；仿真分终端时是位置监控。
   tmux_run split-window -h -t "$SESSION:$WINDOW.0" "$pane_shell"
-  tmux_run send-keys -t "$SESSION:$WINDOW.1" "$cmd_mavros" C-m
+  tmux_run send-keys -t "$SESSION:$WINDOW.1" "$cmd_pane1" C-m
 
   # Pane 2：任务（或方位标定），程序提示后由操作者输入 1。
   tmux_run split-window -h -t "$SESSION:$WINDOW.1" "$pane_shell"
@@ -503,7 +629,11 @@ start_session() {
   tmux_run select-layout -t "$SESSION:$WINDOW" tiled
 
   echo "[circle] tmux 会话已启动：$SESSION / $WINDOW"
-  echo "[circle] 窗格：0=roscore 1=mavros 2=任务或标定（tiled）"
+  if [ "$MODE" = "sim" ]; then
+    echo "[circle] 窗格：0=状态监控 1=位置监控 2=任务（tiled，复用终端 1 的仿真）"
+  else
+    echo "[circle] 窗格：0=roscore 1=mavros 2=任务或标定（tiled）"
+  fi
   echo "[circle] 切窗格：Ctrl-b 方向键；分离：Ctrl-b d；关闭会话：tmux kill-session -t $SESSION"
 
   if [ -n "${TMUX:-}" ]; then
@@ -526,7 +656,15 @@ case "$MODE" in
     pane_calib
     exit $?
     ;;
-  start|calibrate)
+  pane-state)
+    setup_ros_env || exit 1
+    pane_state_monitor
+    ;;
+  pane-pose)
+    setup_ros_env || exit 1
+    pane_pose_monitor
+    ;;
+  start|calibrate|sim)
     start_session
     ;;
   *)
