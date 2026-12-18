@@ -94,7 +94,7 @@ chmod +x src/uav_circle_mission/scripts/calibrate_yaw.py
 | Pane | 内容 |
 |---|---|
 | 0 | `roscore` |
-| 1 | `sleep 3` 后 `roslaunch mavros px4.launch fcu_url:=... gcs_url:=...`（飞控连接/定位） |
+| 1 | `sleep 3` 后 `roslaunch fly_demo utils.launch`（飞控连接、雷达和定位，与 `square.sh` 相同） |
 | 2 | `sleep 8` 后做启动前检查，输入 `1` 并倒计时后启动 `circle_mission.launch` |
 
 使用：
@@ -110,7 +110,8 @@ nano config/real_flight.env
 
 `config/real_flight.env` 默认值：
 
-- `FCU_URL=/dev/ttyUSB0:921600`，按实机串口改（例如 `/dev/ttyACM0:921600`）；
+- `UTILS_LAUNCH=roslaunch fly_demo utils.launch`：Pane 1 的组合启动命令，照抄 `square.sh`；如果只需要 MAVROS，可改为 `UTILS_LAUNCH=roslaunch mavros px4.launch`；
+- `FCU_URL=/dev/ttyUSB0:921600`，按实机串口改（例如 `/dev/ttyACM0:921600`）；当 `UTILS_LAUNCH` 留空时才用 `FCU_URL`/`GCS_URL` 直接启动 MAVROS；
 - `DIR_DEG=0.0`，用 `./shell/circle.sh calibrate` 或 `scripts/calibrate_yaw.py` 标定；
 - `MISSION_CONFIG=config/circle_mission.yaml`：圈数 `laps`、每圈周期 `lap_period` 以该 YAML 为准（默认 10、4.0 s），启动时由 `rosparam load` 导入；编辑 YAML 后下次脚本启动自动生效，实机也可手动 `rosparam load`/`rosparam set`（节点启动前）；
 - `CIRCLE_RADIUS=1.30`、`CIRCLE_HEIGHT=0.80`；
@@ -142,7 +143,7 @@ tmux 操作：
 
 只查看配置和将要执行的窗格命令（不启动任何节点）：`./shell/circle.sh --dry-run`。
 
-> Pane 1 默认直接启动 MAVROS。如果实机还需要同时启动雷达/定位（例如 `roslaunch fly_demo utils.launch`），把 `shell/circle.sh` 中 Pane 1 的 `cmd_mavros` 改成你们飞机的组合启动命令即可；三窗格结构保持不变。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。如果已有其它 ROS master，脚本会拒绝启动，避免 Pane 0 的 roscore 抢端口。
+> Pane 1 默认命令与 `template2026_ws/shell/square.sh` 一致：`sleep 3; roslaunch fly_demo utils.launch`（启动飞控、雷达和定位）。如果实机只需要 MAVROS，可在 `config/real_flight.env` 里改 `UTILS_LAUNCH=roslaunch mavros px4.launch`（或留空，回退到按 `FCU_URL`/`GCS_URL` 启动 MAVROS）。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。如果已有其它 ROS master，脚本会拒绝启动，避免 Pane 0 的 roscore 抢端口。
 
 ### 方式 B：一键启动（MAVROS + 节点）
 
@@ -379,7 +380,7 @@ T_min = 2π · sqrt(R / a_max)
 - **CSV 落盘**：保护触发时统一 flush/close CSV，避免 ABORT 时丢失已记录的轨迹数据。
 - **launch 默认值**：`circle_mission_full.launch` 默认 `circle_radius` 从 0.85 修正为 1.30，与配置文件一致。
 - **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
-- **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / MAVROS / 任务预检，`tiled` 排列；支持输入 `1` 确认、倒计时、可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 2 圈（4.0 s/圈，自动解锁/OFFBOARD，`WAIT_CONFIRM=0`，退出码 0）。
+- **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / 飞控、雷达和定位（默认 `fly_demo utils.launch`，与 `square.sh` 相同）/ 任务预检，`tiled` 排列；支持输入 `1` 确认、倒计时、可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 2 圈（4.0 s/圈，自动解锁/OFFBOARD，`WAIT_CONFIRM=0`，退出码 0）。
 - **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS。
 - **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计并保留原有 `touchdown. TOTAL mission time ...` 总时长；计时由起飞开始、降落结束。
 - **参数通过 YAML/rosparam 调整**：圈数 `laps` 和每圈周期 `lap_period` 写入 `config/circle_mission.yaml`（默认 10 圈、4.0 s/圈），C++ 默认周期同步为 4.0 s；`circle.sh` 预检用 `rosparam load` 导入 YAML，`circle_mission.launch` 不再用 launch arg 覆盖这两项，`real_flight.env`/`sim_gui.env` 也不再保存这两个值。实机飞完一次后编辑 YAML 或手动 `rosparam load`/`rosparam set` 即可，无需重新编译。

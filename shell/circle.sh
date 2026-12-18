@@ -161,6 +161,7 @@ cfg_value() {
 
 FCU_URL="$(cfg_value FCU_URL '/dev/ttyUSB0:921600')"
 GCS_URL="$(cfg_value GCS_URL '')"
+UTILS_LAUNCH="$(cfg_value UTILS_LAUNCH 'roslaunch fly_demo utils.launch')"
 DIR_DEG="$(cfg_value DIR_DEG '0.0')"
 TAKEOFF_DIST="$(cfg_value TAKEOFF_DIST '1.2')"
 CIRCLE_RADIUS="$(cfg_value CIRCLE_RADIUS '1.30')"
@@ -547,7 +548,12 @@ start_session() {
     cmd_pane2="$source_cmd; $env_prefix bash $q_self --pane-mission"
   else
     cmd_pane0="$source_cmd; roscore"
-    cmd_pane1="sleep 3; $source_cmd; roslaunch mavros px4.launch $q_fcu $q_gcs"
+    if [ -n "$UTILS_LAUNCH" ]; then
+      # 与 square.sh 相同：Pane 1 启动飞控、雷达和定位。
+      cmd_pane1="sleep 3; $source_cmd; $UTILS_LAUNCH"
+    else
+      cmd_pane1="sleep 3; $source_cmd; roslaunch mavros px4.launch $q_fcu $q_gcs"
+    fi
     if [ "$MODE" = "calibrate" ]; then
       cmd_pane2="sleep 8; $source_cmd; $env_prefix bash $q_self --pane-calib"
     else
@@ -567,8 +573,12 @@ start_session() {
       echo "[dry-run] 前提      : 另一个终端先运行 bash $(printf '%q' "$sim_helper")"
       echo "[dry-run] 说明      : 复用已有 roscore/MAVROS，不重复启动仿真"
     else
-      echo "[dry-run] fcu_url   : $FCU_URL"
-      echo "[dry-run] gcs_url   : ${GCS_URL:-<empty>}"
+      if [ -n "$UTILS_LAUNCH" ]; then
+        echo "[dry-run] Pane 1 命令: $UTILS_LAUNCH"
+      else
+        echo "[dry-run] fcu_url   : $FCU_URL"
+        echo "[dry-run] gcs_url   : ${GCS_URL:-<empty>}"
+      fi
     fi
     echo "[dry-run] Pane 0    : $cmd_pane0"
     echo "[dry-run] Pane 1    : $cmd_pane1"
@@ -632,7 +642,7 @@ start_session() {
   if [ "$MODE" = "sim" ]; then
     echo "[circle] 窗格：0=状态监控 1=位置监控 2=任务（tiled，复用终端 1 的仿真）"
   else
-    echo "[circle] 窗格：0=roscore 1=mavros 2=任务或标定（tiled）"
+    echo "[circle] 窗格：0=roscore 1=飞控/雷达/定位 2=任务或标定（tiled）"
   fi
   echo "[circle] 切窗格：Ctrl-b 方向键；分离：Ctrl-b d；关闭会话：tmux kill-session -t $SESSION"
 

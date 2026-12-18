@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 可视化 SITL：PX4 + Gazebo Classic GUI + MAVROS，使用已经存在的 ROS master。
-# 由 `shell/circle.sh sim` 的 Pane 1 调用；也可单独运行（需已有 roscore）。
+# 在终端 1 单独运行；启动后终端 2 用 `./shell/circle.sh sim` 复用该仿真。
 set -u
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
