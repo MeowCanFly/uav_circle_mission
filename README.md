@@ -121,9 +121,9 @@ nano config/real_flight.env
 
 实机正常流程：编译后直接 `./shell/circle.sh` → Pane 0 起 roscore，Pane 1 起飞控/雷达/定位，Pane 2 自动预检并启动任务节点 → 节点自动解锁并切 OFFBOARD（地面保持）→ Pane 2 出现两行提示 `OFFBOARD ready; holding on ground.` 和 `Type 1 to take off` → 输入 `1` 并回车 → 起飞、绕圈、降落。无需先手动切模式；如果 `AUTO_ARM_OFFBOARD=false`，则在节点预流后手动切 OFFBOARD 并解锁，再按 `1`。在确认提示处输入其它内容会取消：节点切 `AUTO.LAND` 并请求上锁，等飞控确认 `disarmed` 后才退出。
 
-启动前检查（Pane 2）会依次：等待 `/mavros/state connected: True` → 检查飞控已上锁 → 等待 `/mavros/local_position/pose` → 用 `rosparam load` 导入 `MISSION_CONFIG` 指向的 YAML（并打印 `laps`/`lap_period`） → 按 `SET_PX4_PARAMS` 决定是否运行 `scripts/set_px4_params.sh` → 打印 CSV 路径 → 启动任务节点。任何一步不满足都不会启动任务节点；`SET_PX4_PARAMS=0` 可跳过改飞控参数。
+启动前检查（Pane 2）会依次：等待 `/mavros/state connected: True` → 检查飞控已上锁 → 等待 `/mavros/local_position/pose` → 用 `rosparam load` 导入 `MISSION_CONFIG` 指向的 YAML（并打印 `laps`/`lap_period`） → 按 `SET_PX4_PARAMS` 决定是否运行 `scripts/set_px4_params.sh` → 打印 CSV 路径 →（若 `PILLAR_SOURCE=radar`）运行 `scripts/radar_pillar.py` 读原始 Livox 点云自动测柱心、覆盖 `DIR_DEG`/`TAKEOFF_DIST` → 启动任务节点。任何一步不满足都不会启动任务节点；`SET_PX4_PARAMS=0` 可跳过改飞控参数。
 
-任务启动后，Pane 2 每秒额外打印一次 `[circle] mission time = xx.xx s`：计时从检测到起飞（`liftoff`）开始，到触地（`touchdown`）停止。触地后打印 `MISSION SUMMARY`，先列出每一圈的 `LAP k: xx.xx s`（含累计时间），最后打印 `touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = xx.xx s` 总时长。
+任务启动后，Pane 2 每秒额外打印一次 `[circle] mission time = xx.xx s`：计时从检测到起飞（`liftoff`）开始，到触地（`touchdown`）停止。触地后打印 `MISSION SUMMARY`，先列出每一圈的 `LAP k: xx.xx s`（含累计时间），再打印 `AVERAGE lap time`（全部圈的平均单圈耗时）与去掉起步首圈后的平均单圈耗时，最后打印 `touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = xx.xx s` 总时长。
 
 **实机调整圈数/每圈周期（rosparam）**：编辑 `config/circle_mission.yaml` 里的 `laps` 和 `lap_period`，下次运行 `./shell/circle.sh` 时 Pane 2 会用 `rosparam load` 导入；也可以手动导入/查看：
 
@@ -147,6 +147,39 @@ tmux 操作：
 只查看配置和将要执行的窗格命令（不启动任何节点）：`./shell/circle.sh --dry-run`。
 
 > Pane 1 默认命令与 `template2026_ws/shell/square.sh` 一致：`sleep 3; roslaunch fly_demo utils.launch`（启动飞控、雷达和定位）。如果实机只需要 MAVROS，可在 `config/real_flight.env` 里改 `UTILS_LAUNCH=roslaunch mavros px4.launch`（或留空，回退到按 `FCU_URL`/`GCS_URL` 启动 MAVROS）。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。如果已有其它 ROS master，脚本会拒绝启动，避免 Pane 0 的 roscore 抢端口。
+
+#### 雷达自动测柱心（PILLAR_SOURCE=radar）
+
+现场柱心的**方向角 `DIR_DEG` 和距离 `TAKEOFF_DIST` 不固定**时，可让雷达在起飞前自动测出，不必手填/标定。预检脚本 `scripts/radar_pillar.py` **直接读 Livox 原始点云** `/livox/lidar`（`livox_ros_driver2/CustomMsg`，`laser_livox` 系）与 `/mavros/local_position/pose`（map 系），把点变换到 map 系、滤除地面/杂波、聚类出竖直柱体，再按**可见面 + 已知方柱尺寸**重建柱心（不依赖 task-5 的圆拟合感知——圆拟合对方柱正对视图会退化成线段、给出可见面中心而非柱心，故不适用）：
+
+- 方柱横截面是边长 `S`（`PILLAR_SIZE`，默认 0.6 m）的正方形，从外部最多看到 3 个面，XY 凸包分别为线段（1 面）/三角形（2 面，含一条 `S√2` 封口对角边）/完整正方形（3 面）；脚本按凸包最长边是否为对角边区分情形，重建出柱心。
+- 该几何法在 **24 个方位角 × 6 组随机合成点云**上验证，柱心误差 < 0.001 m（正对、转角、三面均适用）。
+
+得到柱心 `(cx, cy)` 后，用飞机当前位姿计算（与节点 `cx = hx - takeoff_dist*cos(dir)` 一致），覆盖 `DIR_DEG`/`TAKEOFF_DIST` 再启动任务：
+
+```text
+takeoff_dist = hypot(pose.x - cx, pose.y - cy)
+dir_deg      = atan2(pose.y - cy, pose.x - cx)   # 柱心 → 起飞点
+```
+
+启用条件与步骤：
+
+1. 实机 Livox 驱动发布 `/livox/lidar`，MAVROS 发布 `/mavros/local_position/pose`（map 系）；运行环境有 `numpy` 与 `livox_ros_driver2` 消息。若 livox 消息包与本包不在同一工作空间，在 `config/real_flight.env` 设 `EXTRA_WS_SETUP=<livox工作空间>/devel/setup.bash`（脚本会在窗格里额外 source 它）。**无需 task-5 的 perception_pointcloud/mission_msgs。**
+2. 在 `config/real_flight.env` 设 `PILLAR_SOURCE=radar`，并按实际方柱确认 `PILLAR_SIZE`（横截面边长）。
+3. 正常 `./shell/circle.sh`。预检运行 `radar_pillar.py`，等待连续 `RADAR_MIN_FRAMES` 帧有效检测（超时 `RADAR_TIMEOUT_S`）→ 打印测得的柱心、`dir_deg`、`takeoff_dist` → 之后仍是输入 `1` + Enter 起飞。
+
+安全约束：雷达无有效检测、距离超出 `[RADAR_MIN_DIST, RADAR_MAX_DIST]`、位姿过期或坐标系非 map 时，预检失败、**不启动任务**；检测到多个柱体候选时取最近一个并告警（脚本 `--require-single` 可改为直接失败）；凸包尺寸与 `PILLAR_SIZE` 不符的杂波会被剔除。假设目标方柱完整在视野内（1～3 m 距离、360° 雷达满足）。**实机首次仍建议核对打印的柱心是否合理。** `manual` 模式（默认）行为完全不变。
+
+仿真里验证 radar 链路（无需真实雷达）：
+
+```bash
+# 终端 1：正常起 SITL（bash shell/run_sitl_gui.sh）
+# 终端 2：source 含 livox_ros_driver2 的工作空间后，合成方柱点云
+source ~/airhust_ws/devel/setup.bash --extend
+python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0
+# 终端 3：sim_gui.env 设 PILLAR_SOURCE=radar、EXTRA_WS_SETUP=~/airhust_ws/devel/setup.bash 后
+./shell/circle.sh sim
+```
 
 ### 方式 B：一键启动（MAVROS + 节点）
 
@@ -188,6 +221,8 @@ roslaunch uav_circle_mission circle_mission.launch dir_deg:=<标定值>
 ...
 [circle] LAP 10: 4.00 s   (cumulative 40.80 s)
 [circle] 10 laps recorded; sum of lap times = 40.80 s
+[circle] AVERAGE lap time = 4.08 s  (10 laps)
+[circle] AVERAGE lap time excluding first ramp lap = 4.00 s  (9 laps)
 [circle] touchdown. TOTAL mission time (liftoff->touchdown, includes flight + landing) = 46.22 s
 [circle] ========================================================
 ```
@@ -272,7 +307,7 @@ roslaunch uav_circle_mission circle_mission.launch \
 
 - 日志依次出现：`arming requested` → `OFFBOARD requested` → `OFFBOARD + armed, takeoff to ...` → `liftoff detected` → `circle start`。刚启动 SITL 的几秒内解锁可能被拒，节点会每秒重试，属正常。
 - 每圈：`LAP k done  lap_time=...  elapsed=...  err=...`。`lap_period=4.0` 时首圈因起步平滑约 4.6～4.8 s，后续应在 3.9～4.1 s；SITL 实测最大跟踪误差 0.54 m，低于 0.75 m 保护阈值（3.0～5.0 s/圈 10 圈测试最大 0.62 m）。
-- 结束：`10 full laps completed -> AUTO.LAND` → 触地后 `MISSION SUMMARY` 列出各圈用时 → `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s（`liftoff→touchdown`，包含飞行和降落）。
+- 结束：`10 full laps completed -> AUTO.LAND` → 触地后 `MISSION SUMMARY` 列出各圈用时、`AVERAGE lap time`（平均单圈耗时，另附去掉起步首圈的平均值）→ `touchdown. TOTAL mission time ...`，10 圈总时长约 45～48 s（`liftoff→touchdown`，包含飞行和降落）。
 - 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
 - 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
 
@@ -392,7 +427,7 @@ T_min = 2π · sqrt(R / a_max)
 - **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
 - **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / 飞控、雷达和定位（默认 `fly_demo utils.launch`，与 `square.sh` 相同）/ 任务预检，`tiled` 排列；脚本会自动预检并启动任务节点，节点自动解锁并切 OFFBOARD 后，在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 可直接起飞）；支持可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 10 圈（4.0 s/圈，自动解锁/OFFBOARD，退出码 0）。
 - **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS；上方状态/位置窗格采用不清屏的原地刷新，避免闪烁。
-- **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计；结束时打印 `MISSION SUMMARY`，逐一列出每圈用时，并打印包含飞行和降落的 `touchdown. TOTAL mission time ...` 总时长。
+- **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计；结束时打印 `MISSION SUMMARY`，逐一列出每圈用时，打印 `AVERAGE lap time`（平均单圈耗时，另附去掉起步首圈的平均值），并打印包含飞行和降落的 `touchdown. TOTAL mission time ...` 总时长。
 - **参数通过 YAML/rosparam 调整**：圈数 `laps` 和每圈周期 `lap_period` 写入 `config/circle_mission.yaml`（默认 10 圈、4.0 s/圈），C++ 默认周期同步为 4.0 s；`circle.sh` 预检用 `rosparam load` 导入 YAML，`circle_mission.launch` 不再用 launch arg 覆盖这两项，`real_flight.env`/`sim_gui.env` 也不再保存这两个值。实机飞完一次后编辑 YAML 或手动 `rosparam load`/`rosparam set` 即可，无需重新编译。
 - **跟踪误差阈值**：`max_track_err` 默认值由 0.45 m 调整为 0.75 m（`config/circle_mission.yaml` 与 C++ 默认值同步）。原因是原阈值低于 SITL 正常跟踪误差（4.0 s/圈峰值约 0.52～0.54 m），会在正常飞行中误触发 ABORT 保持；调高后已用 3.0/3.5/4.0/4.5/5.0 s/圈各 10 圈回归通过，2.6 s/圈仍会触发保护（详见测试记录）。
 

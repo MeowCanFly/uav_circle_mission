@@ -62,6 +62,8 @@ usage() {
   圈数 laps、每圈周期 lap_period 等写在 MISSION_CONFIG 指向的 YAML 中（默认 10、4.0 s），
   启动时由 rosparam load 导入；实机飞完后改 YAML 再 rosparam load，下次启动生效。
   WAIT_CONFIRM=1：自动解锁并进入 OFFBOARD 后，按 1 起飞；=0：进入 OFFBOARD 后直接起飞。
+  PILLAR_SOURCE=manual（默认）：手填 DIR_DEG/TAKEOFF_DIST；
+  PILLAR_SOURCE=radar：起飞前读原始 Livox 点云自动测方柱柱心，覆盖这两项。
 
 操作：
   Ctrl-b 方向键  切换窗格
@@ -177,6 +179,19 @@ WAIT_CONFIRM="$(cfg_value WAIT_CONFIRM '1')"
 START_DELAY_S="$(cfg_value START_DELAY_S '0')"
 CSV_DIR="$(cfg_value CSV_DIR '~/circle_flight_data')"
 CSV_DIR="${CSV_DIR/#\~/$HOME}"
+
+# 柱心来源：manual=手填 DIR_DEG/TAKEOFF_DIST（默认）；radar=起飞前用雷达自动测。
+PILLAR_SOURCE="$(cfg_value PILLAR_SOURCE 'manual')"
+# radar 模式：方柱横截面边长（m），用于按可见面重建柱心。
+PILLAR_SIZE="$(cfg_value PILLAR_SIZE '0.6')"
+RADAR_TIMEOUT_S="$(cfg_value RADAR_TIMEOUT_S '30')"
+RADAR_MIN_FRAMES="$(cfg_value RADAR_MIN_FRAMES '5')"
+RADAR_MIN_DIST="$(cfg_value RADAR_MIN_DIST '0.8')"
+RADAR_MAX_DIST="$(cfg_value RADAR_MAX_DIST '5.0')"
+# 额外工作空间 setup（radar 模式需要 livox_ros_driver2 消息所在工作空间，
+# 如 ~/airhust_ws/devel/setup.bash）；留空则只 source 本包工作空间。
+EXTRA_WS_SETUP="$(cfg_value EXTRA_WS_SETUP '')"
+EXTRA_WS_SETUP="${EXTRA_WS_SETUP/#\~/$HOME}"
 
 MISSION_CONFIG="$(cfg_value MISSION_CONFIG 'config/circle_mission.yaml')"
 case "$MISSION_CONFIG" in
@@ -342,6 +357,29 @@ pane_pose_monitor() {
   done
 }
 
+# ---- 雷达自动测柱心（PILLAR_SOURCE=radar）----
+# 直接读原始 Livox 点云 /livox/lidar + 位姿，按可见面重建方柱中心（scripts/radar_pillar.py），
+# 不依赖 task-5 的 perception_pointcloud。需要 livox_ros_driver2 消息与 numpy。
+radar_measure() {
+  [ "$PILLAR_SOURCE" = "radar" ] || return 0
+  echo "[circle] 雷达自动测柱心（读 /livox/lidar，将覆盖 DIR_DEG / TAKEOFF_DIST）..."
+  local out rc line
+  out="$(python3 "$PKG_DIR/scripts/radar_pillar.py" \
+      --pillar-size "$PILLAR_SIZE" \
+      --timeout "$RADAR_TIMEOUT_S" --min-frames "$RADAR_MIN_FRAMES" \
+      --min-dist "$RADAR_MIN_DIST" --max-dist "$RADAR_MAX_DIST" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" | sed 's/^/  /'
+  if [ $rc -ne 0 ]; then
+    echo "[circle] 雷达测柱心失败；任务未启动。" >&2
+    return 1
+  fi
+  line="$(printf '%s\n' "$out" | grep 'RADAR_PILLAR OK' | tail -n1)"
+  DIR_DEG="$(printf '%s\n' "$line" | sed -E 's/.*dir_deg=([0-9.]+).*/\1/')"
+  TAKEOFF_DIST="$(printf '%s\n' "$line" | sed -E 's/.*takeoff_dist=([0-9.]+).*/\1/')"
+  echo "[circle] 雷达结果：dir_deg=$DIR_DEG  takeoff_dist=$TAKEOFF_DIST"
+}
+
 pane_mission() {
   local state rc csv_file dev wait_confirm_arg
   local -a launch_args
@@ -349,9 +387,16 @@ pane_mission() {
   echo "================ circle_mission 启动前检查 ================"
   echo "[circle] 配置文件 : $CONFIG_FILE"
   echo "[circle] 任务 YAML : $MISSION_CONFIG（rosparam load）"
-  echo "[circle] fcu_url   : $FCU_URL"
+  if [ -n "$UTILS_LAUNCH" ]; then
+    echo "[circle] 飞控连接 : 由 Pane 1 的 UTILS_LAUNCH 负责（FCU_URL 不参与）"
+  else
+    echo "[circle] fcu_url   : $FCU_URL"
+  fi
   echo "[circle] 轨迹      : radius=$CIRCLE_RADIUS m height=$CIRCLE_HEIGHT m lap_period=$LAP_PERIOD s laps=$LAPS dir_deg=$DIR_DEG ramp=$START_RAMP_S s"
-  echo "[circle] 选项      : auto_arm_offboard=$AUTO_ARM_OFFBOARD clockwise=$CLOCKWISE"
+  echo "[circle] 选项      : auto_arm_offboard=$AUTO_ARM_OFFBOARD clockwise=$CLOCKWISE pillar_source=$PILLAR_SOURCE"
+  if [ "$PILLAR_SOURCE" = "radar" ]; then
+    echo "[circle] 柱心来源 : radar（起飞前自动测柱心，覆盖 DIR_DEG/TAKEOFF_DIST）"
+  fi
 
   case "$FCU_URL" in
     /dev/*)
@@ -412,6 +457,11 @@ pane_mission() {
     else
       echo "[circle] 无法创建 CSV 目录 $CSV_DIR；本次不记录 CSV。" >&2
     fi
+  fi
+
+  # radar 模式：起飞前用雷达自动测柱心，覆盖 DIR_DEG / TAKEOFF_DIST
+  if ! radar_measure; then
+    return 1
   fi
 
   if is_true "$WAIT_CONFIRM"; then
@@ -540,7 +590,23 @@ start_session() {
     exit 1
   fi
 
+  # 额外工作空间 setup 需匹配窗格 shell（zsh 下 source setup.bash 不会正确设置 PYTHONPATH）
+  if [ -n "$EXTRA_WS_SETUP" ]; then
+    case "$EXTRA_WS_SETUP" in
+      */setup.bash)
+        if [ "$pane_shell" = "zsh" ] && [ -f "${EXTRA_WS_SETUP%.bash}.zsh" ]; then
+          EXTRA_WS_SETUP="${EXTRA_WS_SETUP%.bash}.zsh"
+        fi ;;
+      */setup.zsh)
+        if [ "$pane_shell" = "bash" ] && [ -f "${EXTRA_WS_SETUP%.zsh}.bash" ]; then
+          EXTRA_WS_SETUP="${EXTRA_WS_SETUP%.zsh}.bash"
+        fi ;;
+    esac
+  fi
   source_cmd="source $(printf '%q' "$ROS_SETUP") && source $(printf '%q' "$PANE_WS_SETUP") --extend"
+  if [ -n "$EXTRA_WS_SETUP" ] && [ -f "$EXTRA_WS_SETUP" ]; then
+    source_cmd="$source_cmd && source $(printf '%q' "$EXTRA_WS_SETUP") --extend"
+  fi
   q_self="$(printf '%q' "$SELF")"
   q_config="$(printf '%q' "$CONFIG_FILE")"
   q_session="$(printf '%q' "$SESSION")"
@@ -574,6 +640,10 @@ start_session() {
     echo "[dry-run] 模式      : $MODE"
     echo "[dry-run] 配置      : $CONFIG_FILE"
     echo "[dry-run] 任务 YAML : $MISSION_CONFIG（laps=$LAPS lap_period=$LAP_PERIOD）"
+    echo "[dry-run] 柱心来源 : $PILLAR_SOURCE"
+    if [ "$PILLAR_SOURCE" = "radar" ]; then
+      echo "[dry-run] 雷达预检 : scripts/radar_pillar.py 读 /livox/lidar（柱边长=${PILLAR_SIZE}m timeout=${RADAR_TIMEOUT_S}s min_frames=${RADAR_MIN_FRAMES}）"
+    fi
     echo "[dry-run] 会话/窗口 : $SESSION / $WINDOW（pane-base-index 0，tiled）"
     echo "[dry-run] 窗格 shell: $pane_shell"
     echo "[dry-run] ROS setup : $ROS_SETUP"
