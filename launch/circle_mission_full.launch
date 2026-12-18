@@ -2,9 +2,9 @@
   <!-- 一键：MAVROS(px4) + 绕方柱十圈任务节点 -->
   <arg name="fcu_url" default="/dev/ttyUSB0:921600"/>
   <arg name="gcs_url" default=""/>
-  <arg name="circle_radius" default="0.85"/>
+  <arg name="circle_radius" default="1.30"/>
   <arg name="circle_height" default="0.80"/>
-  <arg name="lap_period" default="3.0"/>
+  <arg name="lap_period" default="4.0"/>
   <arg name="laps" default="10"/>
   <arg name="dir_deg" default="0.0"/>
   <arg name="takeoff_dist" default="1.2"/>

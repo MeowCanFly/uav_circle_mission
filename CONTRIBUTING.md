@@ -41,9 +41,9 @@ git push -u origin feat/<简短说明>
 
 ## 3. 改动前必须知道的约定
 
-- **先仿真，后实机**：任何涉及控制/参数/时序的改动，先在 Gazebo SITL 里跑通 `lap_period:=6.0 laps:=2`，再考虑提速到 `3.0` 或上实机（步骤见 README「方式 C：虚拟机仿真」）。
+- **先仿真，后实机**：任何涉及控制/参数/时序的改动，先在 Gazebo SITL 里跑通 `lap_period:=6.0 laps:=2`，再考虑提速到 `4.0` 或上实机（步骤见 README「方式 C：虚拟机仿真」）。
 - **安全逻辑不要随手删**：`min_safe_radius`、`max_track_err`、`pose_timeout`、`max_ref_extra_laps` 是防撞柱/防失联的底线，调参需在 PR 里说明理由。
-- **参数默认值保持保守**：`circle_radius` 不要低于 0.80 m（方柱角点距柱心约 0.42 m），`lap_period` 默认 3.0 s（规则要求 < 6 s/圈）。
+- **参数默认值保持保守**：`circle_radius` 建议不低于 1.10 m（方柱角点距柱心约 0.42 m），`lap_period` 默认 4.0 s，课堂只计全程总用时。
 - **不要提交**：`build/`、`devel/`、`.ros/`、个人日志/CSV/录包（已写进 `.gitignore`，`.bag`/大文件别硬加 `-f`），以及任何账号、令牌、密码。
 - **世界与模型文件**：`worlds/circle_pillar.world`（带方柱静态世界）、`worlds/pillar_60cm.sdf`（动态生成用单模型），改动坐标时同步改 README 和启动命令。
 - **注释与日志**：新增日志用 `[circle]` 前缀，便于 `grep "\[circle\]"` 回看。

@@ -9,6 +9,12 @@ find_package(catkin REQUIRED COMPONENTS
 )
 
 catkin_package()
+set(CMAKE_CXX_STANDARD 14)
+
+if(CATKIN_ENABLE_TESTING)
+  add_executable(circle_orbit_test test/orbit_test.cpp)
+  add_test(NAME circle_orbit COMMAND circle_orbit_test)
+endif()
 
 include_directories(${catkin_INCLUDE_DIRS})
 
