@@ -24,7 +24,16 @@ laps: 10                 # 总圈数，默认 10；实机可用 rosparam load/se
 control_rate: 50.0       # 控制循环频率（Hz）
 prestream_s: 2.0         # 进入 Offboard 前连续发送设定值的时长（s，需 > 1 s）
 auto_arm_offboard: true  # true = 节点自动请求解锁 + 切 OFFBOARD；false = 飞手手动
-land_mode: "AUTO.LAND"   # 降落地模式（PX4）
+land_mode: "AUTO.LAND"   # 兜底降落模式（precision_land 掉出 OFFBOARD 或触地仍不上锁时用）
+
+# ---------- 降落（先悬停稳定，再按住 XY 竖直缓降，触地显式上锁） ----------
+precision_land: true     # true = 先悬停再按住 XY 竖直缓降（更稳、不漂）；false = 直接切 AUTO.LAND
+land_hover_s: 2.0        # 进入降落后先在原地悬停稳定的时长（s），然后再竖直缓降
+land_target_z: -0.15     # 缓降目标高度（略低于地面）；下降速度由 PX4 MPC_Z_VEL_MAX_DN 决定（建议 0.5）
+
+# ---------- 绕圈径向纠偏（照抄参考 circle_advanced，叠加在解析参考速度前馈上） ----------
+circle_rad_k: 1.2        # 径向纠偏增益：v_rad = k*(R - 实际半径)，抑制半径漂移
+circle_vrad_max: 0.55    # 径向纠偏速度限幅（m/s）
 
 # ---------- 安全保护 ----------
 pose_timeout: 0.5        # 定位反馈超时（s）

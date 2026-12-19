@@ -33,14 +33,17 @@ sleep 1
 
 # 注意：PX4 参数分整型/浮点。浮点参数必须带小数点（如 35.0），
 # 写成 35 会报 "param types mismatch ..." 并重试到 timeout。
+# 降落要稳（无人机贵）：参考 task-5/template2026_ws 的缓降理念，把降落速度调低。
+# MPC_LAND_SPEED 是 AUTO.LAND 的下降速度；MPC_Z_VEL_MAX_DN 是 OFFBOARD 最大下降速度
+# （precision_land 受控缓降按此速度下降）。两者都调低，降落更稳。
 PARAMS="
 MPC_ACC_HOR=5.0
 MPC_ACC_HOR_MAX=5.0
 MPC_XY_VEL_MAX=5.0
 MPC_TILTMAX_AIR=35.0
 MPC_Z_VEL_MAX_UP=2.5
-MPC_Z_VEL_MAX_DN=1.5
-MPC_LAND_SPEED=1.5
+MPC_Z_VEL_MAX_DN=0.5
+MPC_LAND_SPEED=0.5
 "
 
 for kv in $PARAMS; do
