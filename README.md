@@ -38,11 +38,18 @@ uav_circle_mission/
 │   ├── real_flight.env           # 实机 tmux 一键启动的现场配置
 │   └── sim_gui.env               # 可视化仿真分终端配置（终端 2 的 circle.sh sim 使用）
 ├── shell/
-│   ├── circle.sh                 # 实机/仿真 tmux 启动（实机 roscore/MAVROS/任务；仿真状态/位置/任务）
-│   └── run_sitl_gui.sh           # 终端 1：Gazebo GUI + PX4 SITL + MAVROS
+│   ├── circle.sh                 # 薄入口：参数解析+分发（参照 square.sh，重逻辑在 lib/）
+│   ├── run_sitl_gui.sh           # 纯起仿真：Gazebo GUI + PX4 SITL + MAVROS
+│   └── lib/                      # 模块化子脚本（按职责拆分）
+│       ├── common.sh             # 配置解析 / ROS 环境 / 进程清理 / MAVROS 读取等待
+│       ├── session.sh            # tmux 会话编排 + 全停（显式杀进程）
+│       ├── preflight.sh          # 任务预检 + 雷达测柱心 + roslaunch
+│       └── calibrate.sh          # 起飞点方位角标定
 ├── scripts/
 │   ├── calibrate_yaw.py          # 现场标定 dir_deg
-│   └── set_px4_params.sh         # 通过 MAVROS 设置 PX4 参数（仿真/实机）
+│   ├── set_px4_params.sh         # 通过 MAVROS 设置 PX4 参数（仿真/实机）
+│   ├── radar_pillar.py           # 雷达自动测柱心（方柱/圆柱，读原始 Livox 点云）
+│   └── mock_radar_pillar.py      # 仿真合成柱体点云（测试 radar 链路）
 ├── worlds/
 │   └── circle_pillar.world       # Gazebo Classic 世界：ground + 60 cm 方柱（中心 -1.2, 0）
 ├── LICENSE
@@ -95,7 +102,7 @@ chmod +x src/uav_circle_mission/scripts/calibrate_yaw.py
 |---|---|
 | 0 | `roscore` |
 | 1 | `sleep 3` 后 `roslaunch fly_demo utils.launch`（飞控连接、雷达和定位，与 `square.sh` 相同） |
-| 2 | `sleep 8` 后自动做启动前检查并启动 `circle_mission.launch`；节点进入 OFFBOARD 后，在此窗格输入 `1` 再按 Enter 起飞 |
+| 2 | `sleep 8` 后自动做启动前检查并启动 `circle_mission.launch`；节点在地面【上锁】保持（电机不转），在此窗格输入 `1` 后才解锁+OFFBOARD+起飞 |
 
 使用：
 
@@ -116,7 +123,7 @@ nano config/real_flight.env
 - `MISSION_CONFIG=config/circle_mission.yaml`：圈数 `laps`、每圈周期 `lap_period` 以该 YAML 为准（默认 10、4.0 s），启动时由 `rosparam load` 导入；编辑 YAML 后下次脚本启动自动生效，实机也可手动 `rosparam load`/`rosparam set`（节点启动前）；
 - `CIRCLE_RADIUS=1.30`、`CIRCLE_HEIGHT=0.80`；
 - `AUTO_ARM_OFFBOARD=true`：节点自动请求解锁并切 OFFBOARD；若想手动切 OFFBOARD/解锁，改为 `false`（节点只持续发 setpoint 等待飞手操作）；
-- `WAIT_CONFIRM=1`：节点进入 OFFBOARD 后在地面保持，并在 Pane 2 提示；输入 `1` 再按 Enter 才起飞；`WAIT_CONFIRM=0` 时进入 OFFBOARD 后直接起飞；
+- `WAIT_CONFIRM=1`：节点在地面【上锁】保持（电机不转）并在 Pane 2 提示；输入 `1` 后才解锁+切 OFFBOARD+起飞；`WAIT_CONFIRM=0` 时预流结束后自动解锁起飞；
 - `START_DELAY_S=0`：可选，启动任务节点前的倒计时秒数，默认 0。
 
 实机正常流程：编译后直接 `./shell/circle.sh` → Pane 0 起 roscore，Pane 1 起飞控/雷达/定位，Pane 2 自动预检并启动任务节点 → 节点自动解锁并切 OFFBOARD（地面保持）→ Pane 2 出现两行提示 `OFFBOARD ready; holding on ground.` 和 `Type 1 to take off` → 输入 `1` 并回车 → 起飞、绕圈、降落。无需先手动切模式；如果 `AUTO_ARM_OFFBOARD=false`，则在节点预流后手动切 OFFBOARD 并解锁，再按 `1`。在确认提示处输入其它内容会取消：节点切 `AUTO.LAND` 并请求上锁，等飞控确认 `disarmed` 后才退出。
@@ -139,14 +146,15 @@ tmux 操作：
 
 - `Ctrl-b` + 方向键：切换窗格；
 - `Ctrl-b d`：分离，节点继续运行；
-- `tmux attach -t ros_session`：重新进入；
-- `./shell/circle.sh stop` 或 `tmux kill-session -t ros_session`：关闭整个会话。
+- `tmux attach -t ros_session`：重新进入任务会话；`tmux attach -t sitl`：重新进入仿真会话；
+- `./shell/circle.sh stop`：**全停（推荐）**——关 tmux 会话，并**显式按进程名杀掉**所有飞行/仿真进程（任务、roslaunch、gazebo、px4、mavros、roscore），杀两遍并校验无残留；
+- `tmux kill-server`：只杀 tmux 窗格里的 shell，**实测会漏杀** roslaunch/rosmaster/gzclient 等孤儿进程，**不要单独用它来停飞机**；务必用 `./shell/circle.sh stop`。
 
 只标定 `dir_deg`：把飞机放在起飞点、机头正对柱心，执行 `./shell/circle.sh calibrate`。Pane 2 等待 MAVROS/pose 后运行 `calibrate_yaw.py`，把打印的 `suggested dir_deg` 填入 `config/real_flight.env` 的 `DIR_DEG`，再按 Enter 关闭会话。
 
 只查看配置和将要执行的窗格命令（不启动任何节点）：`./shell/circle.sh --dry-run`。
 
-> Pane 1 默认命令与 `template2026_ws/shell/square.sh` 一致：`sleep 3; roslaunch fly_demo utils.launch`（启动飞控、雷达和定位）。如果实机只需要 MAVROS，可在 `config/real_flight.env` 里改 `UTILS_LAUNCH=roslaunch mavros px4.launch`（或留空，回退到按 `FCU_URL`/`GCS_URL` 启动 MAVROS）。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。如果已有其它 ROS master，脚本会拒绝启动，避免 Pane 0 的 roscore 抢端口。
+> Pane 1 默认命令与 `template2026_ws/shell/square.sh` 一致：`sleep 3; roslaunch fly_demo utils.launch`（启动飞控、雷达和定位）。如果实机只需要 MAVROS，可在 `config/real_flight.env` 里改 `UTILS_LAUNCH=roslaunch mavros px4.launch`（或留空，回退到按 `FCU_URL`/`GCS_URL` 启动 MAVROS）。脚本会自动探测包所在工作空间的 `devel/setup.zsh`/`setup.bash`，窗格默认用 `zsh`（没有则 `bash`）。照抄 `square.sh`：开头先清掉旧会话/残留进程再起，**不做 master 检查、不报错**。
 
 #### 雷达自动测柱心（PILLAR_SOURCE=radar）
 
@@ -182,6 +190,30 @@ python3 scripts/mock_radar_pillar.py --pillar-x -1.2 --pillar-y 0.0             
 # 终端 3：sim_gui.env 设 PILLAR_SOURCE=radar、EXTRA_WS_SETUP=~/airhust_ws/devel/setup.bash 后
 ./shell/circle.sh sim
 ```
+
+### 实机飞行流程与每一步飞机状态（规范以参考项目 template2026_ws 为准）
+
+实机用方式 A（`./shell/circle.sh`）。流程与参考 `square.sh`/`square.cpp` 一致：一个 tmux 会话起 roscore + 飞控/雷达/定位（utils.launch）+ 任务，**按 1 后才解锁**，降落用 precision_land 式缓降。每一步完成后飞机的状态：
+
+| 步骤 | 操作 / 自动动作 | 完成后飞机状态 |
+|---|---|---|
+| 1 起脚本 | `./shell/circle.sh`：tmux 起 roscore(Pane0)、utils.launch 飞控+雷达+定位(Pane1)、任务预检(Pane2) | **上锁静止**在地面，电机不转；MAVROS 连飞控、定位/雷达就绪 |
+| 2 预检 | 等 MAVROS connected + pose；设 PX4 参数；radar 模式自动测柱心并打印 | 仍**上锁静止**；柱心/形状/dir_deg/takeoff_dist 已确定（radar）或用手填值（manual） |
+| 3 初始化 | 节点记录 home、算柱心与圆周起点；STREAM 持续发地面设定值 | **上锁静止**，设定值流已建立（Offboard 就绪），电机不转 |
+| 4 等待确认 | Pane2 提示 `Type 1 to take off`，地面保持 | **上锁静止**等待飞手，电机仍不转（与参考一致：按 1 前不解锁） |
+| 5 按 1 解锁 | 飞手在 Pane2 输入 `1`+Enter → 节点请求解锁 + 切 OFFBOARD | **解锁、电机转动**、进入 OFFBOARD，仍在地面（尚未起飞） |
+| 6 起飞 | 斜飞到圆周起点（高度 H=0.8 m） | **悬停**在圆周起点 0.8 m，对准绕飞入口 |
+| 7 绕圈 | 解析参考 + 径向纠偏绕柱 `laps` 圈（默认 10） | 持续绕柱飞行，每圈打印用时；护栏实时监控（贴柱/误差/定位） |
+| 8 降落 | 先原地悬停稳定（`land_hover_s`，默认 2 s），再按住当前 XY 竖直缓降（≤0.5 m/s），触地后显式上锁 | **先悬停 → 触地、上锁、电机停**；3 s 未上锁自动退回 AUTO.LAND 兜底 |
+| 9 统计 | 打印每圈/总/平均用时，节点结束 | **上锁静止**在地面 |
+| 10 全停 | `./shell/circle.sh stop`：关会话 + 显式杀所有飞行进程 | 飞机上锁静止；地面站/雷达/仿真等**所有进程退出** |
+
+要点（与参考项目一致）：
+- **按 1 前电机不转**：参考 `square.cpp` 先读 `1 to go on` 再解锁；本任务同样在地面【上锁】等待，按 1 才解锁+OFFBOARD+起飞。
+- **降落更稳**：进入降落后先原地悬停稳定（`land_hover_s`），再按住 XY 竖直缓降（参考 `precision_land`）；本任务在此基础上加触地显式上锁 + 兜底，避免上锁前节点退出。
+- **全停必须用 `./shell/circle.sh stop`**：`tmux kill-server` 会漏杀 roslaunch/gazebo 等孤儿进程（实测），stop 显式按进程名杀两遍并校验无残留。
+- 任何阶段触发护栏（定位超时/跟踪误差/贴柱/参考进度）→ ABORT 原地位置保持等飞手接管（`abort_land=true` 则直接降落）。
+- 首飞建议：`laps=2`、`lap_period=6.0` 低速验证，核对打印的柱心/形状后再恢复正常参数。
 
 ### 方式 B：一键启动（MAVROS + 节点）
 
@@ -313,33 +345,26 @@ roslaunch uav_circle_mission circle_mission.launch \
 - 回放数据：`/tmp/circle_sim_2.csv`（20 Hz）列 `t_s,ref_x,ref_y,ref_z,act_x,act_y,act_z,err_m,laps`，把 `ref`/`act` 画在一起对比圆、画 `err_m` 曲线即可。
 - 若 `ABORT: holding`：看前一行原因。`tracking error ... persists` → 参数未生效或速度过快；`radial ... too close to pillar` → 实际半径过小；`pose timeout` → 仿真卡顿或 MAVROS 断连。仿真时可加 `abort_land:=true` 让它直接降落。
 
-### 方式 E：可视化仿真分终端（终端 1 起仿真，终端 2 一个脚本）
+### 方式 E：可视化仿真一键启动（照抄 square.sh 结构，推荐）
 
-方式 D 手工开三个终端，适合逐项排查；日常可视化调试用本方式，两个终端即可。
-
-**终端 1：启动带 Gazebo GUI 的仿真**
-
-```bash
-cd ~/circle_ws/src/uav_circle_mission
-bash shell/run_sitl_gui.sh
-```
-
-脚本会读取 `config/sim_gui.env` 的 `PX4_DIR`（默认 `~/PX4-Autopilot`），加载 `worlds/circle_pillar.world`，启动 roscore + Gazebo GUI + PX4 + MAVROS。等 Gazebo 窗口出现，并确认 `/mavros/state` 的 `connected: True`。
-
-**终端 2：一个脚本启动任务 tmux 窗格**
+日常可视化调试用本方式，**一个命令**把仿真和任务都起在同一个 tmux 会话里，`./shell/circle.sh stop` 全停。照抄 `square.sh`：开头先清掉旧会话/残留仿真再起，**不做 master 检查、不报错**，所以无论之前有没有起过仿真都能直接跑。
 
 ```bash
 cd ~/circle_ws/src/uav_circle_mission
 ./shell/circle.sh sim
 ```
 
-- 复用终端 1 已有的 roscore 和 MAVROS，**不会重复起仿真**。
-- tmux 会话/窗口仍为 `ros_session` / `main_nodes`，`tiled` 三窗格：Pane 0 `/mavros/state` 状态监控，Pane 1 位置监控，Pane 2 自动预检并启动任务；节点进入 OFFBOARD 后在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 则自动起飞）。Pane 0/1 每秒原地刷新，不清屏，所以打印内容保持在原位，不会整屏闪烁。
-- 默认读取 `config/sim_gui.env`；圈数和周期在 `config/circle_mission.yaml`（默认 `laps=10`、`lap_period=4.0`），仿真启动时同样会 `rosparam load` 导入。需要低速验证时可在 YAML 中改，或复制 YAML 并把 `MISSION_CONFIG` 指向它，再 `./shell/circle.sh stop` 后重新执行 `./shell/circle.sh sim`。
-- 仿真中不要再手动运行 `circle_mission_full.launch`（会重复起 MAVROS），也不要用实机模式 `./shell/circle.sh`（会重复起 roscore/MAVROS）。
+- 脚本读取 `config/sim_gui.env`，在 tmux 会话 `ros_session` / 窗口 `main_nodes` 里 `tiled` 三窗格（**与实机结构完全相同，只是 Pane 1 的飞行栈换成 SITL**，任务永远在 Pane 2）：
+  - **Pane 0**：roscore；
+  - **Pane 1**：SITL 仿真（`run_sitl_gui.sh --fg`：Gazebo GUI + PX4 + MAVROS，复用 Pane 0 的 roscore，加载 `worlds/circle_pillar.world`）；
+  - **Pane 2**：自动预检并启动任务；节点在地面【上锁】保持（电机不转），在 **Pane 2** 输入 `1` 后才解锁+OFFBOARD+起飞（`WAIT_CONFIRM=0` 则自动解锁起飞）。
+- 圈数和周期在 `config/circle_mission.yaml`（默认 `laps=10`、`lap_period=4.0`），启动时 `rosparam load` 导入。低速验证可改 YAML 或把 `MISSION_CONFIG` 指向副本，再 `./shell/circle.sh stop` 后重跑。
+- **全停（推荐）**：`./shell/circle.sh stop`（显式杀所有飞行/仿真进程并校验无残留）；`tmux kill-server` 会漏杀 roslaunch/gazebo 等孤儿进程，**不要单用**。`Ctrl-b d` 分离后仿真仍在后台运行。
+- 仿真中不要再手动运行 `circle_mission_full.launch`（会重复起 MAVROS），也不要用实机模式 `./shell/circle.sh`。
 - 只检查配置和窗格命令：`./shell/circle.sh sim --dry-run`。
+- `run_sitl_gui.sh` 是可选的"纯起仿真"脚本（只起 SITL、上锁静止，不含任务）；`circle.sh sim` 已自带起仿真，会先清掉它起的 `sitl` 会话再统一重起，无需先手动跑它。
 
-> 终端 2 的窗格是监控 + 任务；终端 1 已负责 roscore/Gazebo/MAVROS，所以终端 2 不再重复启动这三项。
+> **降落与绕圈已照抄参考项目 `template2026_ws` 的 `template.h`**：降落先原地悬停稳定（`land_hover_s`）再 `precision_land` 式按住当前 XY 竖直缓降、触地后显式上锁（`MPC_Z_VEL_MAX_DN=0.5`，比 AUTO.LAND 更稳且不漂）；绕圈在解析连续参考（位置+速度+向心加速度前馈）上叠加 `circle_advanced` 的**径向速度闭环纠偏**，抑制半径漂移、提高绕柱精度。安全护栏（定位超时/跟踪误差/贴柱/参考进度）保留。
 
 ## 6. 参数表
 
@@ -363,7 +388,11 @@ cd ~/circle_ws/src/uav_circle_mission
 | `min_safe_radius` | 0.85 m | 实际半径小于该值立即保护（太贴柱）。必须大于 0.424 m + 机体半宽，否则擦柱前来不及触发 |
 | `max_ref_extra_laps` | 0.75 | 参考进度领先实际超过该圈数 → 保护 |
 | `abort_land` | false | 保护动作：false 原地保持等飞手；true 直接降落 |
-| `land_mode` | `AUTO.LAND` | PX4 降落模式 |
+| `precision_land` | true | true：先悬停(`land_hover_s`)再按住当前 XY 竖直缓降、触地显式上锁（更稳不漂）；false 直接切 `land_mode` |
+| `land_hover_s` | 2.0 s | 进入降落后先原地悬停稳定的时长，之后再竖直缓降 |
+| `land_target_z` | -0.15 m | 缓降目标高度（略低于地面）；下降速度由 PX4 `MPC_Z_VEL_MAX_DN` 决定（建议 0.5） |
+| `land_mode` | `AUTO.LAND` | 兜底降落模式（掉出 OFFBOARD 或触地仍不上锁时用） |
+| `circle_rad_k` / `circle_vrad_max` | 1.2 / 0.55 m/s | 照抄参考 `circle_advanced` 径向纠偏：`v_rad=k*(R-实际半径)` 限幅后叠加到速度前馈，抑制半径漂移 |
 | `csv_path` | `""` | 例 `/tmp/circle.csv`，20 Hz 记录参考/实测/误差/圈数 |
 
 默认值下的运动量（`R=1.30, T=4.0`）：`v = ωR ≈ 2.04 m/s`，`a_n = ω²R ≈ 3.21 m/s²`，倾角约 18°；更快可在 YAML 中设 `lap_period=3.0`（`v≈2.72 m/s`，`a_n≈5.70 m/s²`，倾角约 30°），但对跟踪能力要求高得多。
@@ -427,8 +456,7 @@ T_min = 2π · sqrt(R / a_max)
 - **CSV 落盘**：保护触发时统一 flush/close CSV，避免 ABORT 时丢失已记录的轨迹数据。
 - **launch 默认值**：`circle_mission_full.launch` 默认 `circle_radius` 从 0.85 修正为 1.30，与配置文件一致。
 - **默认节拍**：`lap_period` 从 3.0 调整为 4.0（仍满足 < 6 s/圈）；修正 README 中 3.0 s/圈向心加速度的错误数值（3.72 → 5.70 m/s²）。
-- **实机 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`。窗格布局参照 `hus-king/template2026_ws/shell/square.sh`：会话 `ros_session`、窗口 `main_nodes`、Pane 0/1/2 分别为 roscore / 飞控、雷达和定位（默认 `fly_demo utils.launch`，与 `square.sh` 相同）/ 任务预检，`tiled` 排列；脚本会自动预检并启动任务节点，节点自动解锁并切 OFFBOARD 后，在 Pane 2 输入 `1` 再按 Enter 起飞（`WAIT_CONFIRM=0` 可直接起飞）；支持可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 关闭。已在 VM 用 SITL + pillar world 跑通 10 圈（4.0 s/圈，自动解锁/OFFBOARD，退出码 0）。
-- **可视化仿真分终端流程**：新增 `shell/run_sitl_gui.sh` 与 `config/sim_gui.env`；终端 1 用 `bash shell/run_sitl_gui.sh` 启动 roscore + Gazebo GUI + PX4 + MAVROS，终端 2 用 `./shell/circle.sh sim` 复用已有仿真并在 tmux 三窗格（状态监控/位置监控/任务预检）中启动任务，不再重复起 roscore/MAVROS；上方状态/位置窗格采用不清屏的原地刷新，避免闪烁。
+- **实机/仿真统一 tmux 一键脚本**：新增 `shell/circle.sh` 与 `config/real_flight.env`、`config/sim_gui.env`。照抄 `hus-king/template2026_ws/shell/square.sh` 的结构：会话 `ros_session`、窗口 `main_nodes`、`tiled` **三窗格**——Pane 0 roscore、Pane 1 飞行栈、Pane 2 任务；**实机与 `sim` 结构完全相同**，只是 Pane 1 的飞行栈不同（实机 `fly_demo utils.launch`，sim 为 `run_sitl_gui.sh --fg` 起 SITL 并复用 Pane 0 的 roscore），任务永远在 Pane 2。节点在地面【上锁】等待，按 `1` 后才解锁+OFFBOARD+起飞（`WAIT_CONFIRM=0` 自动起飞）；支持可选 PX4 参数设置、自动 CSV、`calibrate` 标定与 `stop` 全停（显式按进程名杀两遍并校验无残留，`tmux kill-server` 会漏杀孤儿进程）。脚本按职责拆到 `shell/lib/`（common/session/preflight/calibrate），`circle.sh` 只做参数解析与分发。已在 VM 用 SITL + pillar world 跑通手动/雷达 10 圈（4.0 s/圈）。
 - **任务计时显示**：Pane 2（任务窗格）在检测到 liftoff 后每秒打印 `[circle] mission time = xx.xx s`，触地后停止累计；结束时打印 `MISSION SUMMARY`，逐一列出每圈用时，打印 `AVERAGE lap time`（平均单圈耗时，另附去掉起步首圈的平均值），并打印包含飞行和降落的 `touchdown. TOTAL mission time ...` 总时长。
 - **参数通过 YAML/rosparam 调整**：圈数 `laps` 和每圈周期 `lap_period` 写入 `config/circle_mission.yaml`（默认 10 圈、4.0 s/圈），C++ 默认周期同步为 4.0 s；`circle.sh` 预检用 `rosparam load` 导入 YAML，`circle_mission.launch` 不再用 launch arg 覆盖这两项，`real_flight.env`/`sim_gui.env` 也不再保存这两个值。实机飞完一次后编辑 YAML 或手动 `rosparam load`/`rosparam set` 即可，无需重新编译。
 - **跟踪误差阈值**：`max_track_err` 默认值由 0.45 m 调整为 0.75 m（`config/circle_mission.yaml` 与 C++ 默认值同步）。原因是原阈值低于 SITL 正常跟踪误差（4.0 s/圈峰值约 0.52～0.54 m），会在正常飞行中误触发 ABORT 保持；调高后已用 3.0/3.5/4.0/4.5/5.0 s/圈各 10 圈回归通过，2.6 s/圈仍会触发保护（详见测试记录）。

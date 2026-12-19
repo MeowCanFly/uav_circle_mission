@@ -7,13 +7,15 @@
 //   每个控制周期把三者装进同一条 PositionTarget 发到 /mavros/setpoint_raw/local，
 //   PX4 用位置+速度+加速度前馈跟踪，匀速平稳绕圈，不靠上位机 PID 硬追。
 //
-// 流程：
-//   INIT -> STREAM(连续发设定值>prestream_s) -> 解锁+OFFBOARD
-//        -> WAIT_CONFIRM(wait_confirm=true 时在地面保持，等待任务窗格输入 1；其他输入取消)
+// 流程（照抄参考 square.cpp：按 1 后才解锁，地面等待时电机上锁不转）：
+//   INIT -> STREAM(连续发设定值>prestream_s，上锁静止)
+//        -> WAIT_CONFIRM(wait_confirm=true 时在地面保持【上锁】，等待任务窗格输入 1；其他输入取消)
+//        -> ARM(按 1 后才解锁+切 OFFBOARD；wait_confirm=false 则预流结束直接到此)
 //        -> TAKEOFF(斜飞到圆周起点0.8m)
-//        -> CIRCLE(按参考角速度绕圈，按反馈累计实际整圈数，满 laps 圈) -> LAND(AUTO.LAND)
+//        -> CIRCLE(解析参考绕圈+径向纠偏，按反馈累计实际整圈数，满 laps 圈)
+//        -> LAND(precision_land 式按住 XY 受控缓降，触地显式上锁；precision_land=false 退回 AUTO.LAND)
 //        -> DONE(统计离地->触地总时间)
-//   WAIT_CONFIRM 取消时进入 CANCEL：切 AUTO.LAND 并请求上锁，确认 disarmed 后才退出。
+//   WAIT_CONFIRM 取消时进入 CANCEL：尚未解锁则直接结束；已解锁则切 AUTO.LAND 并请求上锁后再退出。
 //
 // 计时口径：离地(z>0.05)开始，触地(disarmed 或 z<0.05)结束。
 // 安全保护：定位超时 / 跟踪误差持续超限 / 实际半径过小(贴柱) / 参考进度远超实际
@@ -42,6 +44,7 @@ namespace {
 
 const uint16_t kMaskPosOnly = 3576;       // 仅 XYZ 位置（忽略速度/加速度/偏航）
 const uint16_t kMaskPosVelAccXY = 3360;   // XYZ 位置 + XY 速度 + XY 加速度
+const uint16_t kMaskPosVelXY = 2016;      // XYZ 位置 + XY 速度（忽略 vz/加速度/偏航/偏航率）
 
 ros::Publisher g_pub;
 geometry_msgs::Point g_pos;
@@ -82,7 +85,7 @@ int main(int argc, char** argv) {
   double rate_hz = 50.0;        // 控制频率
   double prestream_s = 2.0;     // 进入 Offboard 前连续发送设定值的时长（需 >1 s）
   bool auto_arm_offboard = true;
-  bool wait_confirm = false;    // 进入 OFFBOARD 后是否等待操作者输入 1 再起飞
+  bool wait_confirm = false;    // 是否在地面【上锁】等待操作者输入 1 后才解锁+OFFBOARD+起飞
   double pose_timeout = 0.5;    // 定位反馈超时
   double max_track_err = 0.75;  // 跟踪误差阈值（m）
   double max_err_persist = 1.0; // 误差持续超限时间（s）
@@ -90,6 +93,14 @@ int main(int argc, char** argv) {
   double min_safe_radius = 0.85;     // 实际半径小于该值（太贴柱）-> 保护（需大于角点+机体半宽）
   bool abort_land = false;      // 保护动作：false=原地保持等飞手，true=切降落
   std::string land_mode = "AUTO.LAND";
+  // 照抄参考 template.h 的 precision_land：按住当前 XY、命令 z 略低于地面受控缓降，
+  // 触地后显式上锁（比参考原版"5 秒即退出、不上锁"更稳更安全）。false 则退回 AUTO.LAND。
+  bool precision_land = true;
+  double land_target_z = -0.15; // 缓降目标高度（略低于地面，PX4 按 MPC_Z_VEL_MAX_DN 下降）
+  double land_hover_s = 2.0;    // 进入降落后先在原地悬停稳定这么久（s），再竖直缓降
+  // 照抄参考 template.h circle_advanced 的径向纠偏（叠加在解析参考的速度前馈上）：
+  double circle_rad_k = 1.2;      // 径向纠偏增益 param_rad_k
+  double circle_vrad_max = 0.55;  // 径向纠偏速度限幅 param_vrad_max
   std::string csv_path;         // 非空则记录 CSV
 
   pnh.param("circle_radius", R, R);
@@ -111,6 +122,11 @@ int main(int argc, char** argv) {
   pnh.param("min_safe_radius", min_safe_radius, min_safe_radius);
   pnh.param("abort_land", abort_land, abort_land);
   pnh.param("land_mode", land_mode, land_mode);
+  pnh.param("precision_land", precision_land, precision_land);
+  pnh.param("land_target_z", land_target_z, land_target_z);
+  pnh.param("land_hover_s", land_hover_s, land_hover_s);
+  pnh.param("circle_rad_k", circle_rad_k, circle_rad_k);
+  pnh.param("circle_vrad_max", circle_vrad_max, circle_vrad_max);
   pnh.param("csv_path", csv_path, csv_path);
 
   if (T <= 0.0) {
@@ -149,15 +165,20 @@ int main(int argc, char** argv) {
     g_pub.publish(cmd);
   };
 
-  enum Phase { INIT, STREAM, WAIT_CONFIRM, CANCEL, TAKEOFF, CIRCLE, LAND, ABORT, DONE };
+  enum Phase { INIT, STREAM, WAIT_CONFIRM, ARM, CANCEL, TAKEOFF, CIRCLE, LAND, ABORT, DONE };
   Phase phase = INIT;
 
   double hx = 0, hy = 0;        // 起飞点（home）
   double cx = 0, cy = 0;        // 柱心（由起飞点按 dir_deg、takeoff_dist 反推）
   double x0 = 0, y0 = 0;        // 圆周起点（最靠近起飞点的圆周点）
   double abx = 0, aby = 0, abz = 0;  // 保护时保持的位置
+  double land_x = 0, land_y = 0;     // precision_land 缓降时按住的 XY 锚点
+  bool land_anchor_set = false;
+  bool land_hover_done = false;      // 降落阶段 1（悬停）是否已完成
+  double land_hover_z = 0.0;         // 悬停阶段保持的高度
+  bool land_disarm_req = false;
 
-  ros::Time t_stream_start, t0, t_liftoff, t_touchdown;
+  ros::Time t_stream_start, t0, t_liftoff, t_touchdown, t_land_start;
   int last_req_sec = -1, last_land_req_sec = -1;
   double prev_ang = 0.0, accum_ang = 0.0;
   double takeoff_dwell = 0.0;
@@ -275,9 +296,55 @@ int main(int argc, char** argv) {
       }
 
       case STREAM: {
-        // 持续发送地面悬停设定值；满足 Offboard 进入前 >2 Hz、>1 s 的要求
+        // 持续发送地面悬停设定值；满足 Offboard 进入前 >2 Hz、>1 s 的要求。
+        // 照抄参考 square.cpp：此阶段【不解锁】，电机保持上锁静止，等操作者确认后才解锁。
         publish(hx, hy, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
-        if (auto_arm_offboard && (now - t_stream_start).toSec() >= prestream_s) {
+        if ((now - t_stream_start).toSec() >= prestream_s) {
+          if (wait_confirm) {
+            // 丢弃提示前误触/预输入的内容，必须看到提示后再输入 1，避免意外解锁起飞。
+            ::tcflush(STDIN_FILENO, TCIFLUSH);
+            ROS_INFO("[circle] >>> ready; holding on ground, DISARMED (motors off). <<<");
+            ROS_INFO("[circle] >>> Type 1 to take off (arms + OFFBOARD only after you press 1) <<<");
+            confirm_choice = 0;
+            confirm_buf.clear();
+            phase = WAIT_CONFIRM;
+          } else {
+            phase = ARM;
+          }
+        }
+        break;
+      }
+
+      case WAIT_CONFIRM: {
+        if (!pose_ok) {
+          ROS_ERROR("[circle] pose timeout while waiting for takeoff confirmation");
+          goAbort();
+          break;
+        }
+        // 仍在上锁状态保持地面位置，持续发设定值（Offboard 就绪），电机不转。
+        publish(hx, hy, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+        pollConfirm();
+        if (confirm_choice > 0) {
+          ROS_INFO("[circle] takeoff confirmed by operator (1); requesting arm + OFFBOARD");
+          last_req_sec = -1;
+          phase = ARM;
+        } else if (confirm_choice < 0) {
+          ROS_WARN("[circle] takeoff cancelled before arming; vehicle stays disarmed");
+          last_req_sec = -1;
+          phase = CANCEL;
+        }
+        break;
+      }
+
+      case ARM: {
+        // 操作者按 1 后（或 wait_confirm=false 预流结束后）才解锁 + 切 OFFBOARD。
+        if (!pose_ok) {
+          ROS_ERROR("[circle] pose timeout during arm");
+          goAbort();
+          break;
+        }
+        publish(hx, hy, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+        if (auto_arm_offboard) {
           const int sec = (int)now.toSec();
           if (sec != last_req_sec) {
             last_req_sec = sec;
@@ -292,55 +359,10 @@ int main(int argc, char** argv) {
               ROS_INFO("[circle] OFFBOARD requested");
           }
         }
-        if ((now - t_stream_start).toSec() >= prestream_s &&
-            g_fcu.mode == "OFFBOARD" && g_fcu.armed) {
+        if (g_fcu.mode == "OFFBOARD" && g_fcu.armed) {
           ROS_INFO("[circle] OFFBOARD + armed, targeting takeoff point (%.2f, %.2f, %.2f)", x0, y0, H);
-          if (wait_confirm) {
-            // 丢弃提示前误触/预输入的内容，必须看到提示后再输入 1，避免意外立即起飞。
-            ::tcflush(STDIN_FILENO, TCIFLUSH);
-            ROS_INFO("[circle] >>> OFFBOARD ready; holding on ground. <<<");
-            ROS_INFO("[circle] >>> Type 1 to take off <<<");
-            confirm_choice = 0;
-            confirm_buf.clear();
-            phase = WAIT_CONFIRM;
-          } else {
-            takeoff_dwell = 0.0;
-            phase = TAKEOFF;
-          }
-        }
-        break;
-      }
-
-      case WAIT_CONFIRM: {
-        if (!g_fcu.armed) {
-          ROS_WARN("[circle] disarmed while waiting for takeoff confirmation; mission cancelled");
-          phase = DONE;
-          break;
-        }
-        if (!pose_ok) {
-          ROS_ERROR("[circle] pose timeout while waiting for takeoff confirmation");
-          goAbort();
-          break;
-        }
-
-        // 保持进入 OFFBOARD 时的地面位置，保证 Offboard 不因设定值超时而退出。
-        publish(hx, hy, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
-        pollConfirm();
-        if (confirm_choice > 0) {
-          if (g_fcu.mode == "OFFBOARD" && g_fcu.armed) {
-            ROS_INFO("[circle] takeoff confirmed by operator (1)");
-            takeoff_dwell = 0.0;
-            phase = TAKEOFF;
-          } else {
-            ROS_WARN_THROTTLE(1.0,
-                "[circle] takeoff confirmed but mode=%s armed=%d; waiting for OFFBOARD",
-                g_fcu.mode.c_str(), (int)g_fcu.armed);
-          }
-        } else if (confirm_choice < 0) {
-          ROS_WARN("[circle] takeoff cancelled; switching to %s and disarming (wait for disarm)",
-                   land_mode.c_str());
-          last_req_sec = -1;
-          phase = CANCEL;
+          takeoff_dwell = 0.0;
+          phase = TAKEOFF;
         }
         break;
       }
@@ -415,12 +437,10 @@ int main(int argc, char** argv) {
         if (!g_fcu.armed) { ROS_ERROR("[circle] disarmed during circle"); goAbort(); break; }
         if (!pose_ok)    { ROS_ERROR("[circle] pose timeout during circle"); goAbort(); break; }
 
-        // 参考轨迹：a = dir + sgn*phi(t)
-        // 起步平滑（半余弦/S 曲线）：角速度 phi' 在 start_ramp_s 内按
-        //   phi'(t) = omega * (1 - cos(pi*t/tau)) / 2
-        // 从 0 平滑升到 omega，角加速度从 0 开始并回到 0，因此参考加加速度有界
-        // （最大切向加加速度 = R*omega*pi^2/(2*tau^2)，T=4s 时约 7 m/s^3），
-        // 避免悬停中瞬间进入满速参考导致落后/内切，也避免加速度阶跃超出真实机体 jerk 能力。
+        // 绕圈参考：解析连续参考（位置+速度+向心加速度前馈，平滑稳定）
+        // + 照抄参考 template.h circle_advanced 的径向速度闭环纠偏（治半径漂移、提高绕柱精度）。
+        // 起步平滑（半余弦 ramp）：角速度 dphi 在 start_ramp_s 内从 0 平滑升到 omega，
+        // 角加速度从 0 起并回到 0，参考加加速度有界，避免起步阶跃导致落后/内切。
         const double tc = std::max(0.0, (now - t0).toSec());
         double phi = 0.0, dphi = 0.0, ddphi = 0.0;
         if (start_ramp_s > 1e-6 && tc < start_ramp_s) {
@@ -438,22 +458,30 @@ int main(int argc, char** argv) {
         const double c = std::cos(a), s = std::sin(a);
         const double px_ref = cx + R * c;
         const double py_ref = cy + R * s;
-        const double vx = -R * sgn * dphi * s;
-        const double vy =  R * sgn * dphi * c;
-        // 向心加速度 + 起步段的切向加速度
+        double vx = -R * sgn * dphi * s;
+        double vy =  R * sgn * dphi * c;
+        // 向心加速度 + 起步段切向加速度
         const double ax = -R * dphi * dphi * c - R * sgn * ddphi * s;
         const double ay = -R * dphi * dphi * s + R * sgn * ddphi * c;
+
+        // 照抄 circle_advanced 径向纠偏：v_rad = k*(R - r_real)，限幅后沿径向叠加到速度前馈。
+        // 实际半径偏大则向内修、偏小则向外修，闭合半径误差（解析参考本身无半径反馈）。
+        const double ang = std::atan2(g_pos.y - cy, g_pos.x - cx);
+        const double radial = std::hypot(g_pos.x - cx, g_pos.y - cy);
+        double v_rad = circle_rad_k * (R - radial);
+        if (v_rad >  circle_vrad_max) v_rad =  circle_vrad_max;
+        if (v_rad < -circle_vrad_max) v_rad = -circle_vrad_max;
+        vx += v_rad * std::cos(ang);
+        vy += v_rad * std::sin(ang);
 
         publish(px_ref, py_ref, H, vx, vy, ax, ay, kMaskPosVelAccXY);
 
         // 实测角度累计（按反馈，绕柱心；wrap 归一化每步差值）
-        const double ang = std::atan2(g_pos.y - cy, g_pos.x - cx);
         accum_ang += wrapPi(ang - prev_ang);
         prev_ang = ang;
         const double actual_laps = (sgn * accum_ang) / (2.0 * M_PI);
         const double ref_laps = phi / (2.0 * M_PI);
 
-        const double radial = std::hypot(g_pos.x - cx, g_pos.y - cy);
         const double err = std::hypot(std::hypot(g_pos.x - px_ref, g_pos.y - py_ref),
                                       g_pos.z - H);
 
@@ -503,6 +531,10 @@ int main(int argc, char** argv) {
           if (csv_open) { csv.flush(); csv.close(); csv_open = false; }
           ROS_INFO("[circle] %d full laps completed -> %s", laps, land_mode.c_str());
           last_land_req_sec = -1;
+          t_land_start = now;
+          land_hover_done = false;
+          land_anchor_set = false;
+          land_hover_z = g_pos.z;
           phase = LAND;
         } else if (ref_laps > (double)laps + max_ref_extra_laps) {
           ROS_ERROR("[circle] reference %.2f laps but actual only %.2f -> abort",
@@ -514,23 +546,80 @@ int main(int argc, char** argv) {
       }
 
       case LAND: {
-        if (!g_fcu.armed || g_pos.z < 0.05) {
-          t_touchdown = now;
-          if (t_liftoff.isZero()) t_liftoff = t_touchdown;
-          printMissionSummary();
-          phase = DONE;
+        if (!pose_ok) { ROS_ERROR("[circle] pose timeout during landing"); goAbort(); break; }
+        // 触地（z<0.05）或已上锁：记录触地时刻，显式请求上锁，确认 disarmed 后结束。
+        if (g_pos.z < 0.05 || !g_fcu.armed) {
+          if (t_touchdown.isZero()) {
+            t_touchdown = now;
+            if (t_liftoff.isZero()) t_liftoff = t_touchdown;
+            ROS_INFO("[circle] touchdown detected (z=%.2f m).", g_pos.z);
+          }
+          if (!g_fcu.armed) {
+            printMissionSummary();
+            phase = DONE;
+            break;
+          }
+          const double hx_land = land_anchor_set ? land_x : g_pos.x;
+          const double hy_land = land_anchor_set ? land_y : g_pos.y;
+          publish(hx_land, hy_land, land_target_z, 0, 0, 0, 0, kMaskPosOnly);
+          const int sec = (int)now.toSec();
+          if (sec != last_land_req_sec) {
+            last_land_req_sec = sec;
+            mavros_msgs::CommandBool dis;
+            dis.request.value = false;
+            arm_srv.call(dis);
+            // 触地 3 s 仍未上锁：切 AUTO.LAND 兜底，让 PX4 完成降落并自动上锁。
+            if ((now - t_touchdown).toSec() > 3.0) {
+              mavros_msgs::SetMode md;
+              md.request.custom_mode = land_mode;
+              mode_srv.call(md);
+            }
+          }
           break;
         }
-        const int sec = (int)now.toSec();
-        if (sec != last_land_req_sec) {
-          last_land_req_sec = sec;
-          mavros_msgs::SetMode md;
-          md.request.custom_mode = land_mode;
-          mode_srv.call(md);
-        }
-        // 尚未进入降落模式时继续发保持设定值，避免掉出 Offboard
-        if (!(g_fcu.mode == land_mode || g_fcu.mode == "AUTO.LAND" || g_fcu.mode == "AUTO.RTL")) {
-          publish(g_pos.x, g_pos.y, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+        if (precision_land) {
+          // 先悬停稳定（保持当前 XY + 高度 land_hover_s 秒），再竖直缓降至 land_target_z。
+          // 全程 OFFBOARD：悬停阶段 XY/Z 都不动，下降阶段 XY 锚定、只降 Z（按 MPC_Z_VEL_MAX_DN）。
+          if (!land_anchor_set) {
+            land_x = g_pos.x;
+            land_y = g_pos.y;
+            land_anchor_set = true;
+            ROS_INFO("[circle] landing: hover at (%.2f, %.2f, %.2f) for %.1f s, then descend vertically.",
+                     land_x, land_y, land_hover_z, land_hover_s);
+          }
+          // 若意外掉出 OFFBOARD，退回 AUTO.LAND 兜底，保证仍会降落。
+          if (g_fcu.mode != "OFFBOARD") {
+            const int sec = (int)now.toSec();
+            if (sec != last_land_req_sec) {
+              last_land_req_sec = sec;
+              mavros_msgs::SetMode md;
+              md.request.custom_mode = land_mode;
+              mode_srv.call(md);
+            }
+          }
+          if (!land_hover_done) {
+            if ((now - t_land_start).toSec() < land_hover_s) {
+              publish(land_x, land_y, land_hover_z, 0, 0, 0, 0, kMaskPosOnly);
+            } else {
+              land_hover_done = true;
+              ROS_INFO("[circle] precision landing: hover done; descend vertically to %.2f m.", land_target_z);
+              publish(land_x, land_y, land_target_z, 0, 0, 0, 0, kMaskPosOnly);
+            }
+          } else {
+            publish(land_x, land_y, land_target_z, 0, 0, 0, 0, kMaskPosOnly);
+          }
+        } else {
+          const int sec = (int)now.toSec();
+          if (sec != last_land_req_sec) {
+            last_land_req_sec = sec;
+            mavros_msgs::SetMode md;
+            md.request.custom_mode = land_mode;
+            mode_srv.call(md);
+          }
+          // 尚未进入降落模式时继续发保持设定值，避免掉出 Offboard
+          if (!(g_fcu.mode == land_mode || g_fcu.mode == "AUTO.LAND" || g_fcu.mode == "AUTO.RTL")) {
+            publish(g_pos.x, g_pos.y, g_pos.z, 0, 0, 0, 0, kMaskPosOnly);
+          }
         }
         break;
       }
